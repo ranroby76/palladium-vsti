@@ -10,6 +10,8 @@ name: Build macOS
 on:
   push:
     branches: [ main, installers ]
+    # Nothing in the Mac package comes from these, so they don't need another build and notarization.
+    paths-ignore: [ ".github/workflows/**", "wix/**" ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -411,7 +413,7 @@ jobs:
       - name: Try the DMG
         run: |
           hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
-          D="$RUNNER_TEMP/dmg"; ls -R "$D" | head -40
+          D="$RUNNER_TEMP/dmg"; ls -R "$D"
           sudo mkdir -p /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components
           sudo cp -R "$D/VST3/Palladium.vst3" /Library/Audio/Plug-Ins/VST3/
           sudo cp -R "$D/AU/Palladium.component" /Library/Audio/Plug-Ins/Components/

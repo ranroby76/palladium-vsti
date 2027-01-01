@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash     # stops at the first failure, also in front of a pipe
-
 env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
@@ -78,12 +74,16 @@ jobs:
             -DJUCE_DIR="$PWD/libs/JUCE"
 
       - name: Build
-        run: cmake --build build --config Release --parallel 2>&1 | tee build.log
+        run: |
+          set -o pipefail     # a failed build must not hide behind tee
+          cmake --build build --config Release --parallel 2>&1 | tee build.log
 
       # The engine, the window, saving through the built VST3, and dropping LINK with a real mouse.
       # One at a time: they share the screen.
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure 2>&1 | tee test.log
 
       # Shows what went wrong on the summary page of the run.
       - name: Explain
@@ -138,8 +138,11 @@ jobs:
 
           # The packages its libraries come from (Ubuntu 24.04's names), for the README. libxtst6
           # is opened by name while it runs, so it isn't among them.
-          PACKAGES=$(ldd "$VST3_SO" | awk '/=> \// {print $3}' \
-                     | xargs -r -n1 dpkg -S 2>/dev/null | cut -d: -f1 | sort -u | tr '\n' ' ')
+          # dpkg may know a library by its old place or by the one under /usr, and a few by neither.
+          PACKAGES=$(ldd "$VST3_SO" | awk '/=> \// {print $3}' | while read -r so; do
+                       dpkg -S "$so" 2>/dev/null || dpkg -S "/usr${so#/usr}" 2>/dev/null || dpkg -S "${so#/usr}" 2>/dev/null || true
+                     done | cut -d: -f1 | sort -u | tr '\n' ' ')
+          test -n "$PACKAGES" || { echo "::error::No package names found for the README"; exit 1; }
 
           cat > "$PACKAGE/README.txt" << README
           Palladium ${PLUGIN_VERSION} for Linux (${{ matrix.arch }}) - Fanan
