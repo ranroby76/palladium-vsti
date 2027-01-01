@@ -1,4 +1,4 @@
-# Palladium for macOS: Palladium.vst3, Palladium.component (AU) and Palladium.app, each one
+# Palladium for macOS: Palladium.vst3, Palladium.component (AU), Palladium.clap and Palladium.app, each one
 # universal (Apple Silicon and Intel in one binary), each signed, notarized and stapled when the
 # signing secrets are there (the same ones as Strum Lab's), and packed in a DMG. Without the
 # secrets the bundles are signed ad hoc and still uploaded.
@@ -26,6 +26,7 @@ defaults:
 env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
+  CLAP_COMMIT: "c1a5ad025f95d01e03267857fa8276ebeed16500"
 
 # A newer push replaces a run that has not finished.
 concurrency:
@@ -34,7 +35,7 @@ concurrency:
 
 jobs:
   build_mac:
-    name: Build macOS VST3 + AU + App (universal)
+    name: Build macOS VST3 + AU + CLAP + App (universal)
     runs-on: macos-15
     timeout-minutes: 180
 
@@ -61,6 +62,13 @@ jobs:
 
       - name: Clone JUCE
         run: git clone --depth 1 --branch ${{ env.JUCE_VERSION }} https://github.com/juce-framework/JUCE.git libs/JUCE
+
+      # Builds the CLAP version. A fixed version, so that an update can't change Palladium unnoticed.
+      - name: Clone clap-juce-extensions
+        run: |
+          git clone https://github.com/free-audio/clap-juce-extensions.git libs/clap
+          git -C libs/clap checkout -q "$CLAP_COMMIT"
+          git -C libs/clap submodule update --init --recursive
 
       - name: Import Signing Certificate
         if: ${{ env.SIGNING_ENABLED != '' }}
@@ -95,12 +103,13 @@ jobs:
             -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache \
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache \
             -DPALLADIUM_TESTS=ON \
+            -DCLAP_DIR="${{ github.workspace }}/libs/clap" \
             -DJUCE_DIR="${{ github.workspace }}/libs/JUCE"
 
       - name: Build
         run: cmake --build build --config Release --parallel 2>&1 | tee build.log
 
-      # The engine, the window, saving through the built VST3, and dropping LINK on a control.
+      # The engine, the window, saving through the built VST3 and CLAP, and dropping LINK on a control.
       # One at a time: they share the screen.
       - name: Test
         run: ctest --test-dir build --output-on-failure 2>&1 | tee test.log
@@ -124,19 +133,21 @@ jobs:
       - name: Verify Builds
         id: find_plugins
         run: |
-          find build -maxdepth 6 \( -name "*.vst3" -o -name "*.app" -o -name "*.component" \) | head -20
+          find build -maxdepth 6 \( -name "*.vst3" -o -name "*.app" -o -name "*.component" -o -name "*.clap" \) | head -20
 
           VST3_PATH=$(find build -type d -name "${PLUGIN_NAME}.vst3" -path "*_artefacts*" | head -1)
           AU_PATH=$(find build -type d -name "${PLUGIN_NAME}.component" -path "*_artefacts*" | head -1)
+          CLAP_PATH=$(find build -type d -name "${PLUGIN_NAME}.clap" -path "*_artefacts*" | head -1)
           APP_PATH=$(find build -type d -name "${PLUGIN_NAME}.app" -path "*_artefacts*" | head -1)
 
           echo "VST3_PATH=$VST3_PATH" >> $GITHUB_OUTPUT
           echo "AU_PATH=$AU_PATH"     >> $GITHUB_OUTPUT
+          echo "CLAP_PATH=$CLAP_PATH" >> $GITHUB_OUTPUT
           echo "APP_PATH=$APP_PATH"   >> $GITHUB_OUTPUT
 
           FAIL=0
 
-          for pair in "VST3:$VST3_PATH" "AU:$AU_PATH" "APP:$APP_PATH"; do
+          for pair in "VST3:$VST3_PATH" "AU:$AU_PATH" "CLAP:$CLAP_PATH" "APP:$APP_PATH"; do
             KIND="${pair%%:*}"
             BUNDLE="${pair#*:}"
 
@@ -172,9 +183,10 @@ jobs:
         env:
           VST3_PATH: ${{ steps.find_plugins.outputs.VST3_PATH }}
           AU_PATH: ${{ steps.find_plugins.outputs.AU_PATH }}
+          CLAP_PATH: ${{ steps.find_plugins.outputs.CLAP_PATH }}
           APP_PATH: ${{ steps.find_plugins.outputs.APP_PATH }}
         run: |
-          for BUNDLE in "$VST3_PATH" "$AU_PATH" "$APP_PATH"; do
+          for BUNDLE in "$VST3_PATH" "$AU_PATH" "$CLAP_PATH" "$APP_PATH"; do
             codesign --force --deep --sign - "$BUNDLE"
             codesign --verify --deep --strict --verbose=2 "$BUNDLE"
           done
@@ -225,6 +237,7 @@ jobs:
         env:
           VST3_PATH: ${{ steps.find_plugins.outputs.VST3_PATH }}
           AU_PATH: ${{ steps.find_plugins.outputs.AU_PATH }}
+          CLAP_PATH: ${{ steps.find_plugins.outputs.CLAP_PATH }}
           APP_PATH: ${{ steps.find_plugins.outputs.APP_PATH }}
         run: |
           # notarytool also reports success when Apple says no, so its answer is read here.
@@ -249,6 +262,7 @@ jobs:
           set -e
           VST3_PATH="${VST3_PATH}"
           AU_PATH="${AU_PATH}"
+          CLAP_PATH="${CLAP_PATH}"
           APP_PATH="${APP_PATH}"
           KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD}"
           EOF
@@ -296,6 +310,7 @@ jobs:
 
           sign_and_notarize "$VST3_PATH" "Palladium_VST3.zip"
           sign_and_notarize "$AU_PATH"   "Palladium_AU.zip"
+          sign_and_notarize "$CLAP_PATH" "Palladium_CLAP.zip"
           sign_and_notarize "$APP_PATH"  "Palladium_App.zip"
           EOF
 
@@ -318,11 +333,13 @@ jobs:
         env:
           VST3_PATH: ${{ steps.find_plugins.outputs.VST3_PATH }}
           AU_PATH: ${{ steps.find_plugins.outputs.AU_PATH }}
+          CLAP_PATH: ${{ steps.find_plugins.outputs.CLAP_PATH }}
           APP_PATH: ${{ steps.find_plugins.outputs.APP_PATH }}
         run: |
-          mkdir -p dmg_contents/VST3 dmg_contents/AU dmg_contents/App
+          mkdir -p dmg_contents/VST3 dmg_contents/AU dmg_contents/CLAP dmg_contents/App
           cp -R "$VST3_PATH" dmg_contents/VST3/
           cp -R "$AU_PATH"   dmg_contents/AU/
+          cp -R "$CLAP_PATH" dmg_contents/CLAP/
           cp -R "$APP_PATH"  dmg_contents/App/
 
           cat > dmg_contents/README.txt << README
@@ -337,14 +354,15 @@ jobs:
 
             VST3/Palladium.vst3     ->  /Library/Audio/Plug-Ins/VST3/
             AU/Palladium.component  ->  /Library/Audio/Plug-Ins/Components/
+            CLAP/Palladium.clap     ->  /Library/Audio/Plug-Ins/CLAP/
             App/Palladium.app       ->  /Applications/
 
-          (VST3 and AU can also go to the same folders under ~/Library for your user alone), then
-          restart your DAW.
+          (The plugins can also go to the same folders under ~/Library for your user alone.) You need
+          only the ones your DAW uses. Then restart your DAW.
 
           In Finder, Go > Go to Folder opens a folder by its name.
 
-          Palladium opens VST3 plugins, in both its VST3 and its AU version.
+          Palladium opens VST3 plugins, in its VST3, AU and CLAP versions alike.
           Its window size is kept in ~/Library/Fanan/Palladium.
           README
 
@@ -414,16 +432,19 @@ jobs:
         run: |
           hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
           D="$RUNNER_TEMP/dmg"; ls -R "$D"
-          sudo mkdir -p /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components
+          sudo mkdir -p /Library/Audio/Plug-Ins/VST3 /Library/Audio/Plug-Ins/Components /Library/Audio/Plug-Ins/CLAP
           sudo cp -R "$D/VST3/Palladium.vst3" /Library/Audio/Plug-Ins/VST3/
           sudo cp -R "$D/AU/Palladium.component" /Library/Audio/Plug-Ins/Components/
+          sudo cp -R "$D/CLAP/Palladium.clap" /Library/Audio/Plug-Ins/CLAP/
           sudo cp -R "$D/App/Palladium.app" /Applications/
           "$(find "$PWD/build" -type f -name palladium_daw -perm -u+x | head -1)" /Library/Audio/Plug-Ins/VST3/Palladium.vst3 \
+            "$(find "$PWD/build" -type d -name 'Palladium Fixture.vst3' | head -1)"
+          "$(find "$PWD/build" -type f -name palladium_claphost -perm -u+x | head -1)" /Library/Audio/Plug-Ins/CLAP/Palladium.clap \
             "$(find "$PWD/build" -type d -name 'Palladium Fixture.vst3' | head -1)"
           # The app has to start and keep running.
           /Applications/Palladium.app/Contents/MacOS/Palladium & APP=$!
           sleep 8; kill $APP || { echo "::error::The app ended by itself"; exit 1; }
-          for BUNDLE in /Library/Audio/Plug-Ins/VST3/Palladium.vst3 /Library/Audio/Plug-Ins/Components/Palladium.component /Applications/Palladium.app; do
+          for BUNDLE in /Library/Audio/Plug-Ins/VST3/Palladium.vst3 /Library/Audio/Plug-Ins/Components/Palladium.component /Library/Audio/Plug-Ins/CLAP/Palladium.clap /Applications/Palladium.app; do
             codesign --verify --strict --verbose=2 "$BUNDLE"
             if [ -n "$SIGNING_ENABLED" ]; then xcrun stapler validate "$BUNDLE"; fi
           done

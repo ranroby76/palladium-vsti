@@ -533,6 +533,11 @@ struct Panel final : Component, Timer
         g.drawEllipse(Rectangle<float>(82,82).withCentre(p),5);
         return image;
     }
+    // From two points, because JUCE leaves the scaling of a CLAP window out when it converts an area.
+    Point<int> sizeOnScreen(Point<int> size) const
+    {
+        return (localPointToGlobal(size.toFloat())-localPointToGlobal(Point<float>())).roundToInt();
+    }
     void mouseDrag(const MouseEvent& e) override
     {
         if(moving)
@@ -545,8 +550,8 @@ struct Panel final : Component, Timer
             if(!ghost)
             {
                 const auto image=controlPicture(drag);
-                const auto size=localAreaToGlobal(Rectangle<int>(image.getWidth()/2,image.getHeight()/2));
-                ghost=std::make_unique<Ghost>(image,size.getWidth(),size.getHeight());
+                const auto size=sizeOnScreen({image.getWidth()/2,image.getHeight()/2});
+                ghost=std::make_unique<Ghost>(image,size.x,size.y);
             }
             ghost->follow(e.getScreenPosition());
         }

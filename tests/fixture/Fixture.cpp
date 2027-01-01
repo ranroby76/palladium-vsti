@@ -10,7 +10,7 @@ struct Fixture final : AudioProcessor
         addParameter(level=new AudioParameterFloat(ParameterID{"level",1},"Level",0.f,1.f,.25f));
     }
     const String getName() const override {return "Palladium Fixture";}
-    void prepareToPlay(double,int) override {}
+    void prepareToPlay(double,int) override {setLatencySamples(64);}     // as some plugins do, only now
     void releaseResources() override {}
     void processBlock(AudioBuffer<float>& b,MidiBuffer& m) override
     {

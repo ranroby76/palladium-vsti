@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What goes where:
-       Common Files\VST3\Palladium.vst3       the plugin
+       Common Files\VST3\Palladium.vst3       the VST3 plugin
+       Common Files\CLAP\Palladium.clap       the CLAP plugin
        Program Files\Fanan\Palladium          the app, with an entry in the Start menu
      The window size and the list of crashed plugins are in AppData\Roaming\Fanan\Palladium and
      are never touched, by install or uninstall. -->
@@ -16,6 +17,7 @@
       <Directory Id="VST3Folder" Name="VST3">
         <Directory Id="PalladiumVst3" Name="Palladium.vst3" />
       </Directory>
+      <Directory Id="ClapFolder" Name="CLAP" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="FananPrograms" Name="Fanan">
@@ -27,6 +29,11 @@
     <ComponentGroup Id="Vst3Files" Directory="PalladiumVst3">
       <Files Include="$(var.BuildDir)\VST3\Palladium.vst3\**" />
     </ComponentGroup>
+    <ComponentGroup Id="ClapFiles" Directory="ClapFolder">
+      <Component>
+        <File Source="$(var.BuildDir)\CLAP\Palladium.clap" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
     <ComponentGroup Id="AppFiles" Directory="PalladiumApp">
       <Component>
         <File Id="AppExe" Source="$(var.BuildDir)\Standalone\Palladium.exe" KeyPath="yes">
@@ -37,6 +44,9 @@
 
     <Feature Id="Vst3" Title="VST3 plugin" Description="Palladium.vst3, in Common Files\VST3, where DAWs look for it." AllowAdvertise="no">
       <ComponentGroupRef Id="Vst3Files" />
+    </Feature>
+    <Feature Id="Clap" Title="CLAP plugin" Description="Palladium.clap, in Common Files\CLAP, for DAWs that use CLAP, such as Bitwig, Reaper and FL Studio." AllowAdvertise="no">
+      <ComponentGroupRef Id="ClapFiles" />
     </Feature>
     <Feature Id="App" Title="App" Description="Palladium without a DAW, with an entry in the Start menu." AllowAdvertise="no">
       <ComponentGroupRef Id="AppFiles" />

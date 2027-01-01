@@ -29,6 +29,27 @@ struct Mock:AudioPluginInstance {
     void getStateInformation(MemoryBlock&) override {}
     void setStateInformation(const void*,int) override {}
 };
+#ifdef _WIN32
+#include <windows.h>
+#undef small
+// The CLAP version scales the window itself, and keeps JUCE from doing so. A LINK must still be
+// dropped where the mouse is, and the knob that follows it must be as large as the real one.
+static bool clapWindow()
+{
+    const double scale=Desktop::getInstance().getDisplays().getPrimaryDisplay()->scale;
+    Rack r; Component frame, wrapper; frame.setBounds(30,50,900,560); frame.addToDesktop(ComponentPeer::windowHasTitleBar);
+    std::unique_ptr<AudioProcessorEditor> ui(r.createEditor()); ui->setScaleFactor((float)scale);
+    wrapper.addAndMakeVisible(*ui); ui->setTopLeftPosition(0,0); wrapper.setBounds(wrapper.getLocalArea(ui.get(),ui->getLocalBounds()));
+    wrapper.addToDesktop(0,frame.getWindowHandle()); wrapper.getPeer()->setCustomPlatformScaleFactor(1.0); wrapper.getPeer()->setBounds(wrapper.getBounds(),false);
+    auto& panel=static_cast<PalladiumEditor&>(*ui).panel; const auto tab=Panel::tab(5).getCentre();
+    // Where Windows has it, in real pixels: the wrapper counts in those.
+    const auto inside=wrapper.getLocalPoint(&panel,tab.toFloat()); POINT p{roundToInt(inside.x),roundToInt(inside.y)}; ClientToScreen((HWND)wrapper.getWindowHandle(),&p);
+    const auto there=Desktop::getInstance().getDisplays().physicalToLogical(Point<float>((float)p.x,(float)p.y)), here=panel.localPointToGlobal(tab.toFloat());
+    const auto knob=wrapper.getLocalArea(&panel,juce::Rectangle<float>(100,100)); const auto copy=panel.sizeOnScreen({100,100});
+    printf("CLAP window at %d%%: LINK at %.0f,%.0f for the mouse and %.0f,%.0f for Palladium; a knob of %.0f and its copy of %.0f pixels\n",roundToInt(scale*100),there.x,there.y,here.x,here.y,knob.getWidth(),copy.x*scale);
+    const bool ok=there.getDistanceFrom(here)<2 && std::abs(knob.getWidth()-copy.x*scale)<2.5; wrapper.removeFromDesktop(); return ok;
+}
+#endif
 int main(int argc,char** argv){
     if(argc<3){puts("usage: palladium_ui <Palladium.vst3> <picture folder>");return 99;}
     const String vst3{CharPointer_UTF8(argv[1])};
@@ -193,6 +214,9 @@ int main(int argc,char** argv){
     wrong.replaceWithText(path.loadFileAsString().replace("plugin=\"Palladium\"","plugin=\"Other\""));
     if(sign.readLinks(wrong) || empty.slots[0].links.size()!=8)return 24;
     if(std::abs(plug->getParameters()[2]->getValue()-.73f)>.001f)return 25;
+   #ifdef _WIN32
+    if(!clapWindow())return 44;
+   #endif
     puts("Sign hit tests, save, clear, load, mismatched plugin and unchanged parameter PASS");
     panel.windows[0].reset();    puts("PASS");
 }
