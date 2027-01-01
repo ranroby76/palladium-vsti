@@ -11,7 +11,7 @@ struct Script
     int outs=1; bool side=false;            // extra stereo outputs, side chain input
 };
 static std::map<String,Script> world;       // plugin file -> behaviour
-static bool extraParameter=false, shell=false;
+static bool extraParameter=false, shell=false, reportInner=false;
 static std::atomic<int> resets{0}, notes{0}, ccs{0}, blocks{0};
 static std::atomic<bool> sideNoise{false};
 static std::vector<float> values;           // every value written to the first parameter
@@ -50,7 +50,7 @@ struct MockPlugin final : AudioPluginInstance
         setLatencySamples(o.latency);
     }
     void fillInPluginDescription(PluginDescription& d) const override
-    {d.name=title;d.fileOrIdentifier=file;d.uniqueId=uid;d.isInstrument=o.inst;d.manufacturerName="T";d.pluginFormatName="T";}
+    {d.name=title;d.fileOrIdentifier=reportInner?file+"/Contents/x86_64-linux/Inner.so":file;d.uniqueId=uid;d.isInstrument=o.inst;d.manufacturerName="T";d.pluginFormatName="T";}
     void prepareToPlay(double,int) override
     {
         if(o.wantsMessageThread){MessageManagerLock lock;}      // as JUCE's VST3 host does
@@ -240,6 +240,10 @@ static void missing()
     away=away.replace("path=\"synth\"","path=\"C:\\old\\synth.vst3\"");
     auto x=parseXML(away); MemoryBlock m; AudioProcessor::copyXmlToBinary(*x,m);
     { Rack z; open(z,m); check(z.slots[0].plugin!=nullptr,"a plugin in another folder is found by file name"); }
+    // JUCE names the inner library on Linux, and cannot open that.
+    world["/p/Inner.vst3"]=synth; reportInner=true;
+    { Rack z; z.load(0,"/p/Inner.vst3"); const auto d=save(z); Rack y; open(y,d); check(y.slots[0].plugin!=nullptr,"a project names the plugin's folder, not the library inside it"); }
+    reportInner=false; world.erase("/p/Inner.vst3");
     world.erase(moved); world["synth"]=synth;
 }
 static void latency()
@@ -328,8 +332,7 @@ static void threads()
         Rack r; r.load(0,"needy"); r.load(4,"needy"); std::unique_ptr<AudioProcessorEditor> e(r.createEditor());
         std::atomic<int> done{0}; std::atomic<bool> stop{false};
         std::thread h([&]{for(int i=0;i<150 && !stop;++i){r.prepareToPlay(48000,i%2?256:512);if(i%10==0)r.releaseResources();++done;}});
-        // A pause between blocks, as in a DAW. Without one this thread can keep the lock for itself on the Mac.
-        std::thread a([&]{while(!stop){run(r,300);Thread::sleep(1);}});
+        std::thread a([&]{while(!stop)run(r,300);});
         auto until=Time::getMillisecondCounter()+15000; int loads=0; while(done<150 && Time::getMillisecondCounter()<until){pump(20);r.load(1,"fx");r.replace(1,{});++loads;}
         const int got=done; stop=true; for(int i=0;i<100 && got<150;++i)pump(20); 
         if(got<150){check(false,"host thread prepares while the editor runs: stuck after "+String(got));std::fflush(stdout);std::_Exit(99);}

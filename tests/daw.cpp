@@ -102,11 +102,12 @@ int main(int argc,char** argv)
         if(again) for(int i=0;i<saved->getNumAttributes();++i) if(const auto n=saved->getAttributeName(i);std::abs(saved->getDoubleAttribute(n)-again->getDoubleAttribute(n))>1e-5){same=false;printf("    %s %s %s\n",n.toRawUTF8(),saved->getStringAttribute(n).toRawUTF8(),again->getStringAttribute(n).toRawUTF8());}
         check(same,"pad, macros, levels and MIDI CC are the same");
         printf("    peak of a note after reopening %.3f\n",peak);
+        if(String(CharPointer_UTF8(argv[2])).contains("Palladium Fixture")) check(peak>.01f,"and it can be heard");
     }
     // After Palladium has closed: some plugins cannot be used by two hosts at once.
     if(again){auto a=settings(*made,0),b=settings(*again,0); int off=0; for(size_t i=0;i<jmin(a.size(),b.size());++i) if(std::abs(a[i]-b[i])>.002f){++off; printf("    setting %d: %.3f, %.3f\n",(int)i,a[i],b[i]);}
         check(a.size()==b.size() && !a.empty() && off==0,"all "+String((int)a.size())+" settings inside the plugin are the same, "+String(off)+" differ");
-        if(changed>=0) printf("    the changed one: %.3f, %.3f after reopening\n",a[(size_t)changed],b[(size_t)changed]);}
+        if(changed>=0 && changed<(int)jmin(a.size(),b.size())) printf("    the changed one: %.3f, %.3f after reopening\n",a[(size_t)changed],b[(size_t)changed]);}
     CrashGuard::folder.deleteRecursively();
     }
     puts(failures?"FAILED":"PASSED"); return failures;

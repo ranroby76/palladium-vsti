@@ -481,7 +481,7 @@ private:
             crashed.fetch_and(~(1u<<i));
             auto& s=slots[i];
             if(!s.plugin || !s.dead) continue;
-            const auto d=s.plugin->getPluginDescription();
+            const auto d=describe(*s.plugin);
             Slot next;
             next.lost=s.saved?std::make_shared<XmlElement>(*s.saved):std::make_shared<XmlElement>("slot");
             next.lost->setAttribute("index",i);
@@ -756,6 +756,19 @@ private:
         for(auto* q:params) if(parameterKey(q)==id) return q->getParameterIndex();
         return -1;
     }
+    // On Linux JUCE names the library deep inside a plugin's folder, but only opens the folder.
+    static PluginDescription describe(const AudioPluginInstance& p)
+    {
+        auto d=p.getPluginDescription();
+        d.fileOrIdentifier=outerPath(d.fileOrIdentifier);
+        return d;
+    }
+    static String outerPath(const String& file)
+    {
+        if(file.endsWithIgnoreCase(".vst3")) return file;
+        const int end=file.replaceCharacter('\\','/').toLowerCase().lastIndexOf(".vst3/");
+        return end<0?file:file.substring(0,end+5);
+    }
     // Projects store full paths. Look for the same file in the usual folders if it has moved.
     String findMoved(const String& file)
     {
@@ -801,7 +814,7 @@ private:
             }
             auto p=s.plugin;
             auto* e=root.createNewChildElement("slot");
-            const auto d=p->getPluginDescription();
+            const auto d=describe(*p);
             e->setAttribute("index",i);
             e->setAttribute("path",d.fileOrIdentifier);
             // Some plugins take in their settings in the background, once the message loop runs again.

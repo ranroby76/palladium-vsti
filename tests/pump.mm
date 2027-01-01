@@ -2,6 +2,7 @@
 void palladiumMouse(int x,int y,int button);
 void pumpEvents(int ms)
 {
+    [NSApplication sharedApplication];      // without it NSApp is nil and nothing is delivered
     const auto end=[[NSProcessInfo processInfo] systemUptime]+ms*.001;
     while([[NSProcessInfo processInfo] systemUptime]<end)
     {
