@@ -32,22 +32,22 @@ struct ManualWindow final : Component
         {"Welcome","Welcome to Palladium!",{
             {"A note from the Fanan team","We're glad you're here. Pick two sounds you love and hold a chord. Let's find out what happens in the space between them."},
             {"Try a piano and a pad","Click + Instrument in Slot A and choose a stereo VST3 piano. Load a soft synth in Slot B. Play a few notes and drag the red jewel along the top edge from A to B."},
-            {"Make it yours","Pause halfway to hear both sounds. Add a delay to the synth in Slot B, then glide back to the piano. You can keep this window open and drag its title to move it aside."}}},
+            {"Make it yours","Pause halfway to hear both sounds. To resize Palladium, drag its bottom right corner or click the % button. Your size is remembered. Drag this window's title to move it aside."}}},
         {"Racks","Build your four slots",{
             {"Choose an instrument","Each slot holds one instrument and up to three effects. Click + Instrument and select a .vst3 file or bundle. Choose a stereo instrument, then play it from your MIDI keyboard or DAW."},
             {"Shape the sound","Click + FX 1 to load a stereo effect. Sound runs through FX 1, FX 2 and FX 3 in order before it reaches the XY mix. Empty FX positions pass the sound through."},
-            {"Change a plugin","Click a loaded plugin and choose Open editor to change its sound. Replace loads a different plugin. Remove unloads it. Both actions discard that plugin's macro links."}}},
+            {"Change a plugin","Click a loaded plugin to open its editor, replace, remove or bypass it. A plugin marked with ! could not be loaded. Its settings stay in the project until you locate, replace or remove it."}}},
         {"XY Pad","Blend with the XY pad",{
             {"Follow the corners","A and B sit at the top. C and D sit at the bottom. Drag the red jewel to a corner to isolate that slot, or move along an edge to blend just the two slots on that side."},
-            {"Read the percentages","Each percentage shows the gain applied to that slot. At the centre all four are at 50% gain. An empty slot is silent, so moving towards an unused corner fades the sound."},
+            {"Balance the slots","Each percentage is the gain the pad gives a slot, 50% each at the centre. Drag the small gem under a slot's name to set its level. M mutes the slot and S plays it on its own."},
             {"Keep the notes ringing","All four instruments receive the same MIDI, even when you cannot hear them. Hold a chord as you move. In a DAW, record the X and Y automation lanes to repeat the movement."}}},
-        {"MIDI Link","Connect a macro",{
-            {"Drag the red tab","Open a loaded instrument or effect editor. Drag MIDI LINK beside a macro onto an automatable control. The status line below the knobs shows the assigned parameter."},
-            {"If the editor needs help","If prompted, move the target control in that editor within 15 seconds. To choose by name instead, drag MIDI LINK onto the loaded plugin name and select a parameter from the list."},
-            {"Control several sounds","Repeat with the same macro to link more parameters. Moving the knob now changes them together. Assigning a parameter to another macro moves its link to that macro."}}},
-        {"Assignments","Keep your assignments",{
-            {"Save MIDI Assign","The hanging silver sign saves your macro links in a .pmap file. It stores the connections only. Save your DAW project to keep the instruments, effects, settings and macro positions."},
-            {"Load MIDI Assign","Load the same plugins into the same slots first. A compatible file replaces the current links across all four slots. If a required plugin or parameter is missing, your current links stay intact."},
+        {"Links","Connect your controls",{
+            {"Drag a LINK tab","Open a plugin's editor and drag LINK from a macro, X or Y onto a control. The control twitches and returns while Palladium identifies it. Or drop LINK on the plugin's name and pick from the list."},
+            {"Set the range","Right-click a knob or click its LINK tab to change the range and curve of each link, invert it or remove it. One control can drive many parameters. Each parameter follows one control."},
+            {"Use your MIDI controller","Right-click a knob, or click X LINK or Y LINK, and choose Learn MIDI CC. Then move a knob or fader on your controller. Loaded plugins stop receiving that CC while it is in use."}}},
+        {"Saving","Keep your links",{
+            {"Save Links","The hanging silver sign saves your links and their ranges in a .pmap file. Save your DAW project to keep the instruments, effects, settings, control positions and learned MIDI CCs."},
+            {"Load Links","Load the same plugins into the same slots first. A compatible file replaces the current links across all four slots. If a required plugin or parameter is missing, your current links stay intact."},
             {"Clear links","Click a loaded plugin and choose Clear macro links to clear just that plugin. Forget All asks for confirmation before removing every link. Your plugins and saved files stay in place."}}}
     };
     Panel& panel;

@@ -4,7 +4,7 @@ struct AssignmentSign final : Component
 {
     Panel& panel;
     Rack& rack;
-    TextButton save{"Save MIDI Assign"}, load{"Load MIDI Assign"}, forget{"Forget All"};
+    TextButton save{"Save Links"}, load{"Load Links"}, forget{"Forget All"};
     std::unique_ptr<FileChooser> picker;
 
     explicit AssignmentSign(Panel& p):panel(p),rack(p.r)
@@ -22,8 +22,8 @@ struct AssignmentSign final : Component
         load.onClick=[this]{choose(false);};
         forget.onClick=[this]
         {
-            AlertWindow::showOkCancelBox(MessageBoxIconType::QuestionIcon,"Forget all MIDI assignments?",
-                "Remove every macro link from all four slots? Saved files and plugin settings will stay unchanged.",
+            AlertWindow::showOkCancelBox(MessageBoxIconType::QuestionIcon,"Forget all links?",
+                "Remove every macro and pad link from all four slots? Saved files and plugin settings will stay unchanged.",
                 "Forget All","Cancel",this,ModalCallbackFunction::create([self=SafePointer<AssignmentSign>(this)](int ok){
                     if(ok && self) self->clearLinks();
                 }));
@@ -32,53 +32,44 @@ struct AssignmentSign final : Component
     ~AssignmentSign() override {setLookAndFeel(nullptr);}
     void changed()
     {
+        panel.touch.cancel();
         panel.learn.stop();
         panel.repaint();
-        rack.updateHostDisplay(AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+        rack.touch();
     }
     void clearLinks()
     {
-        {
-            const ScopedLock lock(rack.getCallbackLock());
-            for(auto& s:rack.slots)s.links.clear();
-        }
-        rack.status="All MIDI assignments removed";
+        for(int i=0;i<16;i++)rack.setLinks(i,{});
+        rack.status="All links removed";
         changed();
-    }
-    static String parameterKey(AudioProcessorParameter* param)
-    {
-        if(auto* hosted=dynamic_cast<HostedAudioProcessorParameter*>(param))
-            return hosted->getParameterID();
-        return param->getName(128);
     }
     bool writeLinks(const File& file)
     {
-        Rack::Slot snapshot[16];
-        {
-            const ScopedLock lock(rack.getCallbackLock());
-            std::copy_n(rack.slots,16,snapshot);
-        }
         XmlElement root("PalladiumAssignments");
         root.setAttribute("version",1);
         for(int i=0;i<16;i++)
         {
-            auto& s=snapshot[i];
-            if(!s.plugin || s.links.empty())continue;
-            auto d=s.plugin->getPluginDescription();
-            for(auto l:s.links)
+            auto plugin=rack.slots[i].plugin;
+            auto links=rack.linksOf(i);
+            if(!plugin || links.empty())continue;
+            auto d=plugin->getPluginDescription();
+            for(auto& l:links)
             {
-                auto* param=s.plugin->getParameters()[l.param];
-                if(!param)return false;
+                auto* param=plugin->getParameters()[l.param];
+                if(!param){rack.status=d.name+" no longer has a linked parameter. Nothing was saved";return false;}
                 auto* item=root.createNewChildElement("Link");
                 item->setAttribute("slot",i);
                 item->setAttribute("plugin",d.name);
                 item->setAttribute("vendor",d.manufacturerName);
                 item->setAttribute("id",String(d.uniqueId));
                 item->setAttribute("macro",l.knob-1);
-                item->setAttribute("parameter",parameterKey(param));
+                item->setAttribute("parameter",Rack::parameterKey(param));
+                if(l.lo!=0) item->setAttribute("from",l.lo);
+                if(l.hi!=1) item->setAttribute("to",l.hi);
+                if(l.curve!=0) item->setAttribute("curve",l.curve);
             }
         }
-        if(root.getNumChildElements()==0){rack.status="No MIDI assignments to save";return false;}
+        if(root.getNumChildElements()==0){rack.status="No links to save";return false;}
         if(!file.replaceWithText(root.toString())){rack.status="Could not write assignment file";return false;}
         rack.status="Saved "+String(root.getNumChildElements())+" links to "+file.getFileName();
         return true;
@@ -90,38 +81,32 @@ struct AssignmentSign final : Component
         auto root=XmlDocument::parse(file);
         if(!root || !root->hasTagName("PalladiumAssignments") || root->getStringAttribute("version")!="1"
            || root->getNumChildElements()==0)return false;
-        Rack::Slot next[16];
-        {
-            const ScopedLock lock(rack.getCallbackLock());
-            for(int i=0;i<16;i++)next[i].plugin=rack.slots[i].plugin;
-        }
+        std::vector<Rack::Link> next[16];
         // Resolve every stable VST3 ID before swapping any live links.
         std::map<String,int> indices[16];
         for(auto* item:root->getChildIterator())
         {
-            int i=item->getIntAttribute("slot",-1), m=item->getIntAttribute("macro",-1);
+            int i=item->getIntAttribute("slot",-1), m=item->getIntAttribute("macro",-9);
             auto key=item->getStringAttribute("parameter");
-            if(!item->hasTagName("Link") || !isPositiveAndBelow(i,16) || m<1 || m>8 || key.isEmpty()
+            if(!item->hasTagName("Link") || !isPositiveAndBelow(i,16) || m<-1 || m>8 || key.isEmpty()
                || String(i)!=item->getStringAttribute("slot") || String(m)!=item->getStringAttribute("macro"))return false;
-            auto& s=next[i];
-            rack.status="Check Slot "+String::charToString(65+i/4)+(i%4==0 ? String(" instrument") : " FX "+String(i%4))+". Current links kept.";
-            if(!s.plugin)return false;
-            auto d=s.plugin->getPluginDescription();
+            auto plugin=rack.slots[i].plugin;
+            rack.status="Check "+Rack::slotName(i)+". Current links kept.";
+            if(!plugin)return false;
+            auto d=plugin->getPluginDescription();
             if(d.name!=item->getStringAttribute("plugin") || d.manufacturerName!=item->getStringAttribute("vendor")
                || String(d.uniqueId)!=item->getStringAttribute("id"))return false;
-            if(s.links.empty())
-                for(auto* p:s.plugin->getParameters())
-                    if(p->isAutomatable())indices[i].emplace(parameterKey(p),p->getParameterIndex());
+            if(next[i].empty())
+                for(auto* p:plugin->getParameters())
+                    if(p->isAutomatable())indices[i].emplace(Rack::parameterKey(p),p->getParameterIndex());
             auto it=indices[i].find(key);
             if(it==indices[i].end())return false;
-            s.links.push_back({m+1,it->second,rack.controls[m+1]->get()});
+            auto part=[&](const char* name,double usual,float low)
+            {return jlimit(low,1.f,(float)item->getDoubleAttribute(name,usual));};
+            next[i].push_back({m+1,it->second,rack.controls[m+1]->get(),part("from",0,0),part("to",1,0),part("curve",0,-1)});
             indices[i].erase(it);
         }
-        {
-            const ScopedLock lock(rack.getCallbackLock());
-            for(int i=0;i<16;i++)if(next[i].plugin!=rack.slots[i].plugin)return false;
-            for(int i=0;i<16;i++)rack.slots[i].links.swap(next[i].links);
-        }
+        for(int i=0;i<16;i++)rack.setLinks(i,std::move(next[i]));
         rack.status="Loaded "+String(root->getNumChildElements())+" links from "+file.getFileName();
         changed();
         return true;
@@ -129,7 +114,7 @@ struct AssignmentSign final : Component
     void choose(bool writing)
     {
         auto dir=File::getSpecialLocation(File::userDocumentsDirectory);
-        picker=std::make_unique<FileChooser>(writing?"Save MIDI Assign":"Load MIDI Assign",
+        picker=std::make_unique<FileChooser>(writing?"Save Links":"Load Links",
             writing?dir.getChildFile("Palladium.pmap"):dir,"*.pmap");
         picker->launchAsync(FileBrowserComponent::canSelectFiles | (writing?
             FileBrowserComponent::saveMode|FileBrowserComponent::warnAboutOverwriting:FileBrowserComponent::openMode),

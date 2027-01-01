@@ -1,6 +1,8 @@
 #pragma once
 #include <BinaryData.h>
 #include "MidiLink.h"
+#include "Touch.h"
+#include "LinkEditor.h"
 
 struct Iron final : LookAndFeel_V4
 {
@@ -66,14 +68,29 @@ struct Iron final : LookAndFeel_V4
         g.setColour(Colour(0xffffeee5));
         g.drawLine(Line<float>(at(angle,13),at(angle,22)),1);
     }
+    // The panel draws the track, because it also shows the pad position.
+    void drawLinearSlider(Graphics& g,int,int y,int,int h,float pos,float,float,Slider::SliderStyle,Slider& s) override
+    {
+        const float mid=y+h*.5f;
+        Path gem;
+        gem.addQuadrilateral(pos,mid-6,pos+4,mid,pos,mid+6,pos-4,mid);
+        g.setColour(Colour(0xff120d10));
+        g.strokePath(gem,PathStrokeType(2.f));
+        g.setColour(s.isMouseOverOrDragging()?Colour(0xffff6252):Colour(0xfff0e2d6));
+        g.fillPath(gem);
+    }
+    int getSliderThumbRadius(Slider&) override {return 4;}
 };
 
 struct Window final : DocumentWindow
 {
     Rack::Plugin plugin;
-    explicit Window(Rack::Plugin p):DocumentWindow(p->getName(),Colours::black,closeButton),plugin(p)
+    // The window floats above the one that contains `opener`, so using Palladium does not hide it.
+    Window(Rack::Plugin p,Component* opener):DocumentWindow(p->getName(),Colours::black,closeButton,false),plugin(p)
     {
         setUsingNativeTitleBar(true);
+        setAssociatedComponent(opener);
+        addToDesktop();
         auto* editor=p->createEditorIfNeeded();
         if(!editor) editor=new GenericAudioProcessorEditor(*p);
         setContentOwned(editor,true);
@@ -102,18 +119,26 @@ struct Panel final : Component, Timer
         .rescaled(192,264,Graphics::highResamplingQuality);
     static Rectangle<int> rackBounds(int ear) {return {ear%2?1072:16,ear<2?44:319,192,264};}
     TextButton buttons[16];
+    LevelFader faders[4];
+    LetterToggle mutes[4]{{"M",Colour(0xffff6252)},{"M",Colour(0xffff6252)},{"M",Colour(0xffff6252)},{"M",Colour(0xffff6252)}};
+    LetterToggle solos[4]{{"S",Colour(0xffffd27a)},{"S",Colour(0xffffd27a)},{"S",Colour(0xffffd27a)},{"S",Colour(0xffffd27a)}};
     MacroDial knobs[8];
     LearnGesture learn;
+    Touch touch{learn};
+    std::unique_ptr<Ghost> ghost;
     Image wall=ImageCache::getFromMemory(BinaryData::Wall_png,BinaryData::Wall_pngSize)
         .rescaled(160,120,Graphics::highResamplingQuality);
-    std::unique_ptr<SliderParameterAttachment> bindings[8];
+    std::unique_ptr<SliderParameterAttachment> bindings[8],levelBindings[4];
+    std::unique_ptr<ButtonParameterAttachment> muteBindings[4],soloBindings[4];
     std::unique_ptr<Window> windows[16];
     std::unique_ptr<FileChooser> chooser;
+    Component::SafePointer<CallOutBox> rangeBox;
     Rectangle<float> pad{466,160,348,314};
     Colour colours[4]{Colour(0xffff8374),Colour(0xffebc593),Colour(0xffd1b4ec),Colour(0xff9dccdf)};
     bool moving=false;
-    int drag=-1;
-    Point<int> pointer;
+    int drag=-1;                // index of the control being linked: 0 X, 1 Y, 2-9 macros
+    int lastSources=0;
+    float lastTrim[4]{-1,-1,-1,-1};
     explicit Panel(Rack& rack):r(rack)
     {
         setLookAndFeel(&iron);
@@ -134,23 +159,44 @@ struct Panel final : Component, Timer
             auto& s=knobs[k];
             addAndMakeVisible(s);
             s.setBounds(38+160*k,613,84,80);
+            s.onMenu=[this,k]{controlMenu(k+2);};
             s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
             s.setTextBoxStyle(Slider::NoTextBox,false,0,0);
             s.setColour(Slider::rotarySliderFillColourId,colours[k/2]);
             bindings[k]=std::make_unique<SliderParameterAttachment>(*r.controls[k+2],s);
         }
+        for(int e=0;e<4;++e)
+        {
+            const auto frame=rackBounds(e);
+            auto& f=faders[e];
+            addAndMakeVisible(f);
+            f.setBounds(frame.getX()+26,frame.getY()+93,140,14);
+            f.setSliderStyle(Slider::LinearHorizontal);
+            f.setTextBoxStyle(Slider::NoTextBox,false,0,0);
+            levelBindings[e]=std::make_unique<SliderParameterAttachment>(*r.level[e],f);
+            f.setDoubleClickReturnValue(true,0);
+            f.onDrag=[this,e]{r.status="Slot "+Rack::letter(e)+" level   "+r.level[e]->getCurrentValueAsText()+" dB   /   Double-click for 0 dB";};
+            addAndMakeVisible(mutes[e]); mutes[e].setBounds(frame.getX()+86,frame.getY()+75,17,17);
+            addAndMakeVisible(solos[e]); solos[e].setBounds(frame.getX()+105,frame.getY()+75,17,17);
+            muteBindings[e]=std::make_unique<ButtonParameterAttachment>(*r.mute[e],mutes[e]);
+            soloBindings[e]=std::make_unique<ButtonParameterAttachment>(*r.solo[e],solos[e]);
+        }
+        touch.onMiss=[this]{askToMove();};
         timerCallback();
         startTimerHz(30);
     }
-    ~Panel() override { stopTimer(); learn.stop(); setLookAndFeel(nullptr); }
+    ~Panel() override { stopTimer(); if(rangeBox) rangeBox->dismiss(); touch.cancel(); learn.stop(); r.learning=-1; setLookAndFeel(nullptr); }
     void timerCallback() override
     {
         for(int i=0;i<16;++i)
         {
-            Rack::Plugin p;
-            { const ScopedLock lock(r.getCallbackLock()); p=r.slots[i].plugin; }
+            const auto p=r.slots[i].plugin;
+            const auto& lost=r.slots[i].lost;
             if(windows[i] && windows[i]->plugin!=p) windows[i].reset();
-            buttons[i].setButtonText(p?p->getName():i%4?"+   FX "+String(i%4):"+   Instrument");
+            if(auto* mine=getPeer();mine && windows[i] && windows[i]->getPeer()
+                && !palladiumFloatAbove(windows[i]->getPeer()->getNativeHandle(),mine->getNativeHandle())) windows[i].reset();
+            buttons[i].setButtonText(p?p->getName():lost?"!   "+Rack::lostName(*lost):i%4?"+   FX "+String(i%4):"+   Instrument");
+            buttons[i].setAlpha(p && r.bypass[i] && r.bypass[i]->get()?.45f:1.f);
         }
 
         pollLearn();
@@ -161,52 +207,154 @@ struct Panel final : Component, Timer
             repaint(pad.expanded(43).getSmallestIntegerContainer());
             for(int i=0;i<4;++i) repaint(rackBounds(i).withTrimmedTop(67).withHeight(41));
         }
+        bool redraw=false;
+        for(int e=0;e<4;++e)
+            if(const float t=faderFill(e);t!=lastTrim[e]){lastTrim[e]=t;redraw=true;}
+        int sources=r.learning.load();
+        for(auto& c:r.cc) sources=sources*31+c.load();
+        if(sources!=lastSources){lastSources=sources;redraw=true;}
+        if(redraw) repaint();
         if(lastStatus!=r.status)
         {
             lastStatus=r.status;
             repaint(0,715,getWidth(),37);
         }
     }
-    void browse(int i)
+    float faderFill(int e) const
+    {
+        const bool others=std::any_of(std::begin(r.solo),std::end(r.solo),[](auto* s){return s->get();});
+        if(r.mute[e]->get() || (others && !r.solo[e]->get())) return 0;
+        return Decibels::decibelsToGain(r.level[e]->get(),-60.f);
+    }
+    void browse(int i,std::shared_ptr<XmlElement> saved={})
     {
         chooser=std::make_unique<FileChooser>("Select VST3",File("C:\\Program Files\\Common Files\\VST3"),"*.vst3");
         chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles|
-            FileBrowserComponent::canSelectDirectories,[this,i](const FileChooser& f){
+            FileBrowserComponent::canSelectDirectories,[this,i,saved](const FileChooser& f){
                 auto file=f.getResult();
-                if(file.hasFileExtension("vst3")) r.load(i,file.getFullPathName());
+                if(!file.hasFileExtension("vst3")) return;
+                if(saved) r.load(i,file.getFullPathName(),saved.get());
+                else choosePlugin(i,file.getFullPathName());
+            });
+    }
+    // Some files, such as plugin shells, hold several plugins.
+    void choosePlugin(int i,const String& file)
+    {
+        auto found=std::make_shared<OwnedArray<PluginDescription>>();
+        r.findTypes(i,file,*found);
+        if(found->size()<2){r.load(i,file,nullptr,(*found)[0]);return;}
+        PopupMenu menu;
+        menu.addSectionHeader("Choose a plugin");
+        for(int k=0;k<found->size();++k) menu.addItem(k+1,(*found)[k]->name);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(buttons+i),
+            [self=SafePointer<Panel>(this),found,i,file](int id){
+                if(self && id) self->r.load(i,file,nullptr,(*found)[id-1]);
             });
     }
     void click(int i)
     {
-        Rack::Plugin p;
-        { const ScopedLock lock(r.getCallbackLock()); p=r.slots[i].plugin; }
-        if(!p){browse(i);return;}
+        const auto p=r.slots[i].plugin;
+        const auto lost=r.slots[i].lost;
         PopupMenu menu;
-        menu.addItem(1,"Open editor");
-        menu.addItem(2,"Replace");
-        menu.addItem(3,"Remove");
-        menu.addItem(4,"Clear macro links");
+        if(lost)
+        {
+            menu.addSectionHeader(Rack::lostName(*lost)+" is not loaded. Its settings are kept in the project");
+            menu.addItem(5,"Try again");
+            menu.addItem(6,"Locate plugin...");
+            menu.addItem(2,"Replace");
+            menu.addItem(3,"Remove");
+        }
+        else if(p)
+        {
+            menu.addItem(1,"Open editor");
+            menu.addItem(2,"Replace");
+            menu.addItem(3,"Remove");
+            if(r.bypass[i]) menu.addItem(7,"Bypass",true,r.bypass[i]->get());
+            menu.addItem(4,"Clear macro links",!r.slots[i].links.empty());
+        }
+        else {browse(i);return;}
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(buttons+i),
-            [self=SafePointer<Panel>(this),p,i](int id){
+            [self=SafePointer<Panel>(this),p,lost,i](int id){
                 if(!self || !id) return;
                 auto& rack=self->r;
-                { const ScopedLock lock(rack.getCallbackLock());
-                  if(rack.slots[i].plugin!=p) return;
-                  if(id==4) rack.slots[i].links.clear(); }
+                if(rack.slots[i].plugin!=p || rack.slots[i].lost!=lost) return;
                 auto& w=self->windows[i];
                 if(id==1)
                 {
-                    if(!w || w->plugin!=p) w=std::make_unique<Window>(p);
+                    if(!w || w->plugin!=p) w=std::make_unique<Window>(p,self);
                     w->setVisible(true); w->toFront(true);
                 }
                 if(id==2) self->browse(i);
                 if(id==3){w.reset();rack.replace(i,{});}
+                if(id==4) rack.setLinks(i,{});
+                if(id==5) rack.load(i,lost->getStringAttribute("path"),lost.get());
+                if(id==6) self->browse(i,lost);
+                if(id==7) toggle(*rack.bypass[i]);
+            });
+    }
+    static void toggle(AudioParameterBool& p)
+    {
+        p.beginChangeGesture();
+        p.setValueNotifyingHost(p.get()?0.f:1.f);
+        p.endChangeGesture();
+    }
+    // Menu of one control: MIDI CC and the links it drives.
+    void controlMenu(int c)
+    {
+        struct Target {int slot,param;Rack::Plugin plugin;};
+        auto targets=std::make_shared<std::vector<Target>>();
+        PopupMenu menu;
+        menu.addSectionHeader(Rack::controlName(c));
+        const int source=r.cc[c].load();
+        menu.addItem(1,r.learning.load()==c?"Stop MIDI learn":"Learn MIDI CC");
+        if(source>=0) menu.addItem(2,"Forget "+Rack::ccName(source));
+        menu.addSeparator();
+        for(int i=0;i<16;++i)
+            for(auto& l:r.linksOf(i)) if(l.knob==c)
+            {
+                const auto p=r.slots[i].plugin;
+                auto* param=p->getParameters()[l.param];
+                if(!param) continue;
+                const int id=100+10*(int)targets->size();
+                targets->push_back({i,l.param,p});
+                PopupMenu sub;
+                sub.addItem(id,"Range and curve...");
+                sub.addItem(id+1,"Invert",true,l.lo>l.hi);
+                sub.addItem(id+2,"Remove link");
+                menu.addSubMenu(Rack::slotName(i)+"   /   "+param->getName(40),sub);
+            }
+        if(targets->empty()) menu.addItem(3,"No links yet. Drag LINK onto a plugin",false);
+        menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea(localAreaToGlobal(sourceBounds(c))),
+            [self=SafePointer<Panel>(this),targets,c](int id){
+                if(!self || !id) return;
+                auto& rack=self->r;
+                if(id==1)
+                {
+                    const bool stop=rack.learning.load()==c;
+                    rack.learning=stop?-1:c;
+                    rack.status=stop?"MIDI learn cancelled":Rack::controlName(c)+"   /   Move a knob or fader on your MIDI controller";
+                }
+                if(id==2){rack.cc[c]=-1;rack.touch();rack.status=Rack::controlName(c)+" no longer follows MIDI";}
+                if(id<100) return;
+                const auto& t=(*targets)[(size_t)(id-100)/10];
+                if(rack.slots[t.slot].plugin!=t.plugin) return;
+                auto links=rack.linksOf(t.slot);
+                auto it=std::find_if(links.begin(),links.end(),[&](auto& l){return l.param==t.param;});
+                if(it==links.end()) return;
+                if(id%10==0)
+                {
+                    self->rangeBox=&CallOutBox::launchAsynchronously(std::make_unique<LinkEditor>(*self,rack,t.slot,t.plugin,*it),
+                        self->localAreaToGlobal(sourceBounds(c)),nullptr);
+                    return;
+                }
+                if(id%10==1){std::swap(it->lo,it->hi);it->last=-1;}
+                if(id%10==2) links.erase(it);
+                rack.setLinks(t.slot,std::move(links));
             });
     }
     void link(int i,int k)
     {
-        Rack::Plugin p;
-        { const ScopedLock lock(r.getCallbackLock()); p=r.slots[i].plugin; }
+        const auto p=r.slots[i].plugin;
         if(!p) return;
         PopupMenu menu;
         auto& params=p->getParameters();
@@ -220,35 +368,31 @@ struct Panel final : Component, Timer
     }
     void assign(int i,int k,Rack::Plugin p,int a)
     {
-        if(!p || !isPositiveAndBelow(a,p->getParameters().size()))return;
+        if(!p || r.slots[i].plugin!=p || !isPositiveAndBelow(a,p->getParameters().size()))return;
         auto* param=p->getParameters()[a];
         if(!param->isAutomatable())
         {r.status="This control cannot be automated";return;}
-        auto label=param->getName(46);
-        {
-            const ScopedLock lock(r.getCallbackLock());
-            auto& s=r.slots[i];
-            if(s.plugin!=p)return;
-            std::erase_if(s.links,[a](auto l){return l.param==a;});
-            s.links.push_back({k+2,a,r.controls[k+2]->get()});
-        }
-        r.status="Macro "+String(k+1)+"  /  "+p->getName()+"  /  "+label;
-        r.updateHostDisplay(AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+        auto links=r.linksOf(i);
+        std::erase_if(links,[a](auto& l){return l.param==a;});
+        links.push_back({k,a,r.controls[k]->get()});
+        r.setLinks(i,std::move(links));
+        r.status=Rack::controlName(k)+"  /  "+p->getName()+"  /  "+param->getName(46);
         repaint();
     }
     void pollLearn()
     {
-        if(!learn.target)return;
+        if(!learn.target || touch.isBusy())return;
+        learn.isListening();
         auto& w=windows[learn.slot];
         if(!w || !w->isShowing() || w->plugin!=learn.target ||
            Time::getMillisecondCounterHiRes()>learn.until)
         {
             learn.stop();
-            r.status="MIDI LINK cancelled";
+            r.status="Link cancelled";
             repaint();
             return;
         }
-        if(int a=learn.touched.load();a>=0)
+        if(int a=learn.found();a>=0)
         {
             auto p=learn.target;
             int i=learn.slot,k=learn.macro;
@@ -267,7 +411,26 @@ struct Panel final : Component, Timer
             return;
         }
         learn.arm(p,i,k);
-        r.status="Macro "+String(k+1)+"   /   Move the control in "+p->getName()+" within 15 seconds, or click MIDI LINK to cancel";
+        if(windows[i]->getPeer() && touch.start(windows[i]->getPeer()->getNativeHandle()))
+            r.status=Rack::controlName(k)+"   /   Looking for the control in "+p->getName();
+        else askToMove();
+    }
+    // JUCE adds 2048 hidden parameters that only pass on MIDI controllers.
+    static bool hasControls(AudioPluginInstance& p)
+    {
+        for(auto* a:p.getParameters())
+            if(a!=p.getBypassParameter() && a->isAutomatable() && !a->getName(8).startsWith("MIDI CC")) return true;
+        return false;
+    }
+    void askToMove()
+    {
+        if(learn.target && !hasControls(*learn.target))
+        {
+            r.status=learn.target->getName()+" does not offer any of its controls to other programs, so they cannot be linked";
+            learn.stop();
+        }
+        else if(learn.target)
+            r.status=Rack::controlName(learn.macro)+"   /   Move the control in "+learn.target->getName()+", or choose from its list, within 15 seconds. Click here to cancel";
     }
     void dropLink(Point<int> screen,int k)
     {
@@ -287,7 +450,6 @@ struct Panel final : Component, Timer
                             return;
                         }
                     }
-            if(top==getTopLevelComponent())break;
         }
         auto local=getLocalPoint(nullptr,screen);
         for(int i=0;i<16;++i)
@@ -297,52 +459,93 @@ struct Panel final : Component, Timer
                 link(i,k);
                 return;
             }
-        r.status="Drag MIDI LINK onto a control in an open editor or onto a loaded plugin";
+        r.status="Drag LINK onto a control in an open editor or onto a loaded plugin";
     }
     int getControlParameterIndex(Component& c)
     {
         for(int k=0;k<8;k++) if(&c==&knobs[k])return k+2;
         return -1;
     }
-    Rectangle<int> handle(int k) const {return {15+k*160,686,130,22};}
-    Rectangle<int> tab(int k) const {return {111+k*160,637,49,33};}
+    static Rectangle<int> handle(int k) {return {15+k*160,686,130,22};}
+    static Rectangle<int> tab(int k) {return {111+k*160,637,49,33};}
+    static Rectangle<int> chip(int c) {return {c?648:556,480,76,18};}
+    static Rectangle<int> sourceBounds(int c) {return c<2?chip(c):tab(c-2);}
+    static int controlAt(Point<int> p)
+    {
+        for(int c=0;c<Rack::numControls;++c)
+            if(sourceBounds(c).contains(p) || (c>1 && handle(c-2).contains(p))) return c;
+        return -1;
+    }
     void mouseDown(const MouseEvent& e) override
     {
-        if(learn.target)
+        if(learn.target || r.learning.load()>=0)
         {
+            touch.cancel();
             learn.stop();
-            r.status="MIDI LINK cancelled";
+            r.learning=-1;
+            r.status="Link cancelled";
             repaint();
             return;
         }
-        moving=pad.expanded(9).contains(e.position);
+        const int c=controlAt(e.getPosition());
+        if(e.mods.isPopupMenu())
+        {
+            if(c>=0) controlMenu(c);
+            return;
+        }
+        moving=c<0 && pad.expanded(9).contains(e.position);
         if(moving) for(int i=0;i<2;++i) r.controls[i]->beginChangeGesture();
-        for(int k=0;k<8;++k)
-            if(tab(k).contains(e.getPosition()) || handle(k).contains(e.getPosition()))
-            {
-                drag=k;
-                setMouseCursor(MouseCursor::CrosshairCursor);
-                r.status="Macro "+String(k+1)+"   /   Drop on an editor control or a loaded plugin";
-            }
+        if(c>=0)
+        {
+            drag=c;
+            setMouseCursor(MouseCursor::CrosshairCursor);
+            r.status=Rack::controlName(c)+"   /   Drop on an editor control or a loaded plugin";
+        }
         mouseDrag(e);
+    }
+    // The knob of a macro, or the jewel of the pad for X and Y, at twice its size.
+    Image controlPicture(int c)
+    {
+        if(c>1) return knobs[c-2].createComponentSnapshot(knobs[c-2].getLocalBounds(),true,2.f);
+        Image image(Image::ARGB,112,112,true);
+        Graphics g(image);
+        const Point<float> p{56,56};
+        g.setGradientFill(ColourGradient(Colours::white,p.translated(-14,-17),Colour(0xff850010),p.translated(24,20),true));
+        g.fillEllipse(Rectangle<float>(76,76).withCentre(p));
+        g.setColour(Colour(0xffe5d9d4));
+        g.drawEllipse(Rectangle<float>(82,82).withCentre(p),5);
+        return image;
     }
     void mouseDrag(const MouseEvent& e) override
     {
-        pointer=e.getPosition();
         if(moving)
         {
             r.controls[0]->setValueNotifyingHost(jlimit(0.f,1.f,(e.position.x-pad.getX())/pad.getWidth()));
             r.controls[1]->setValueNotifyingHost(jlimit(0.f,1.f,(e.position.y-pad.getY())/pad.getHeight()));
         }
-        if(drag>=0) repaint();
+        if(drag>=0 && e.mouseWasDraggedSinceMouseDown())
+        {
+            if(!ghost)
+            {
+                const auto image=controlPicture(drag);
+                const auto size=localAreaToGlobal(Rectangle<int>(image.getWidth()/2,image.getHeight()/2));
+                ghost=std::make_unique<Ghost>(image,size.getWidth(),size.getHeight());
+            }
+            ghost->follow(e.getScreenPosition());
+        }
     }
     void mouseUp(const MouseEvent& e) override
     {
         if(moving) for(int i=0;i<2;++i) r.controls[i]->endChangeGesture();
         moving=false;
         int k=std::exchange(drag,-1);
+        ghost.reset();
         setMouseCursor(MouseCursor::NormalCursor);
-        if(k>=0)dropLink(e.getScreenPosition(),k);
+        if(k>=0)
+        {
+            if(e.mouseWasDraggedSinceMouseDown()) dropLink(e.getScreenPosition(),k);
+            else {r.status={};controlMenu(k);}
+        }
         repaint();
     }
     static void drawJewel(Graphics& g, int x, int y, Colour colour)
@@ -394,14 +597,14 @@ struct Panel final : Component, Timer
             drawJewel(g,x,y,c);
             float gain=std::sqrt((i&1?u:1-u)*(i&2?v:1-v));
             g.setColour(c);
-            g.setFont(font(18));
-            g.drawText("SLOT  "+String::charToString(65+i),x+30,y+70,76,27,Justification::centredLeft);
-            g.setFont(15.f);
-            g.drawText(String(roundToInt(gain*100))+"%",x+104,y+70,57,27,Justification::centredRight);
+            g.setFont(font(15));
+            g.drawText("SLOT "+Rack::letter(i),x+30,y+70,56,27,Justification::centredLeft);
+            g.setFont(13.f);
+            g.drawText(String(roundToInt(gain*100))+"%",x+122,y+70,40,27,Justification::centredRight);
             g.setColour(line);
             g.fillRect(x+30,y+99,132,2);
             g.setColour(c);
-            g.fillRect(x+30,y+99,roundToInt(132*gain),2);
+            g.fillRect(x+30,y+99,roundToInt(132*jmin(1.f,gain*faderFill(i))),2);
             auto corner=pad.getRelativePoint(float(i%2),float(i/2));
             g.setColour(c.withAlpha(.4f));
             g.drawLine(Line<float>(corner,pos),.9f);
@@ -432,7 +635,7 @@ struct Panel final : Component, Timer
         {
             g.drawImageAt(wall,160*k,596);
             auto area=tab(k);
-            bool active=drag==k || learn.macro==k;
+            bool active=drag==k+2 || learn.macro==k+2 || r.learning.load()==k+2;
             auto box=area.withTrimmedRight(1).withLeft(area.getX()-22).toFloat().reduced(.5f);
             g.setGradientFill(ColourGradient(Colour(0xfff8e7d3),0,637,Colour(0xff726569),0,670,false));
             g.fillRoundedRectangle(box,16);
@@ -441,33 +644,44 @@ struct Panel final : Component, Timer
             g.fillRoundedRectangle(box.reduced(1.5f),15);
             g.setColour(active?Colours::white:Colour(0xffffe9d4));
             g.setFont(Font(FontOptions("Segoe UI",12.f,Font::bold)));
-            g.drawText("MIDI",area.translated(-1,-6),Justification::centred);
-            g.drawText("LINK",area.translated(-1,6),Justification::centred);
+            g.drawText("LINK",area.translated(-1,0),Justification::centred);
             g.setColour(Colour(0xe0090809));
             g.fillRoundedRectangle(handle(k).reduced(20,1).toFloat(),4);
             g.setFont(font(14));
             g.setColour(active?Colours::salmon:silver);
-            g.drawText("MACRO   "+String(k+1),handle(k),Justification::centred);
+            const int source=r.cc[k+2].load();
+            if(source>=0) g.setFont(font(12));
+            g.drawText(source<0?"MACRO   "+String(k+1):"MACRO "+String(k+1)+"  CC"+String(source%128),handle(k),Justification::centred);
+        }
+        for(int c=0;c<2;++c)
+        {
+            const bool active=drag==c || learn.macro==c || r.learning.load()==c;
+            const int source=r.cc[c].load();
+            const auto box=chip(c).toFloat().reduced(.5f);
+            g.setGradientFill(ColourGradient(Colour(0xfff8e7d3),0,box.getY(),Colour(0xff726569),0,box.getBottom(),false));
+            g.fillRoundedRectangle(box,8);
+            g.setGradientFill(ColourGradient(Colour(active?0xffed5449:0xff62262d),0,box.getY(),
+                                            Colour(active?0xff820b16:0xff19090d),0,box.getBottom(),false));
+            g.fillRoundedRectangle(box.reduced(1.5f),7);
+            g.setColour(active?Colours::white:Colour(0xffffe9d4));
+            g.setFont(Font(FontOptions("Segoe UI",12.f,Font::bold)));
+            g.drawText(String(c?"Y ":"X ")+(source<0?String("LINK"):"CC"+String(source%128)),chip(c),Justification::centred);
         }
         g.setColour(Colour(0xffc2aba6));
         g.setFont(14.f);
-        g.drawText(r.status.isEmpty()?"Drag MIDI LINK onto an open plugin control or a loaded plugin":r.status,10,717,1260,26,Justification::centred);
-    }
-    void paintOverChildren(Graphics& g) override
-    {
-        if(drag<0) return;
-        g.setColour(colours[drag/2]);
-        g.drawLine(Line<float>(tab(drag).getCentre().toFloat(),pointer.toFloat()),2);
+        g.drawText(r.status.isEmpty()?"Drag LINK onto an open plugin control or a loaded plugin. Right-click a knob for MIDI learn":r.status,10,717,1260,26,Justification::centred);
     }
 };
 #include "AssignmentSign.h"
 #include "Manual.h"
+#include "WindowSize.h"
 
-struct PalladiumEditor final : AudioProcessorEditor
+struct PalladiumEditor final : AudioProcessorEditor, private Timer
 {
     Panel panel;
     AssignmentSign sign{panel};
-    GothicPill manual{"Manual"};
+    GothicPill manual{"Manual"}, size{"100%"};
+    int percent=0, stored=0;    // current size, and the one in the file
     std::unique_ptr<ManualWindow> book;
     explicit PalladiumEditor(Rack& rack) : AudioProcessorEditor(rack), panel(rack)
     {
@@ -480,18 +694,54 @@ struct PalladiumEditor final : AudioProcessorEditor
             if(!book) book=std::make_unique<ManualWindow>(panel);
             book->open();
         };
-        setSize(panel.getWidth(), panel.getHeight());
+        sign.setBounds(96,663,516,79);
+        addAndMakeVisible(size);
+        size.setBounds(1004,12,122,36);
+        size.onClick=[this]{sizeMenu();};
+        const int wanted=WindowSize::load();    // setting the limits already triggers a resize
+        setResizable(true,true);
+        setResizeLimits(baseWidth*WindowSize::smallest/100,baseHeight*WindowSize::smallest/100,
+                        baseWidth*WindowSize::largest/100,baseHeight*WindowSize::largest/100);
+        getConstrainer()->setFixedAspectRatio((double)baseWidth/baseHeight);
+        setPercent(wanted);
+        stopTimer();
+        stored=percent;
     }
+    ~PalladiumEditor() override {if(isTimerRunning()) timerCallback();}
+    void setPercent(int p){setSize(roundToInt(baseWidth*p*.01f),roundToInt(baseHeight*p*.01f));}
+    void sizeMenu()
+    {
+        PopupMenu menu;
+        menu.addSectionHeader("Window size");
+        for(int p:{50,75,100,125,150,175,200})
+            menu.addItem(p,String(p)+"%"+(p==WindowSize::standard?"   (default)":p==WindowSize::smallest?"   (smallest)":""),true,p==percent);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(size),
+            [self=SafePointer<PalladiumEditor>(this)](int p){if(self && p) self->setPercent(p);});
+    }
+    // Saves the size once a drag has settled.
+    void timerCallback() override
+    {
+        stopTimer();
+        if(percent==stored) return;
+        if(WindowSize::save(percent)) stored=percent;
+        else panel.r.status="The window size could not be saved in "+WindowSize::file().getFullPathName();
+    }
+    static constexpr int baseWidth=1280, baseHeight=752;
 
     void resized() override
     {
-        // Keep the host canvas fixed. JUCE maps pointer events through this same transform.
-        constexpr float scale = 0.85f;
-        const auto centre = getLocalBounds().toFloat().getCentre();
-        sign.setBounds(96,663,516,79);
+        // Everything is laid out at the base size. JUCE maps pointer events through these transforms.
+        const auto zoom=(float)getWidth()/baseWidth;
+        percent=roundToInt(100*zoom);
+        size.setButtonText(String(percent)+"%");
+        startTimer(400);
+        const auto grow=AffineTransform::scale(zoom);
+        constexpr float scale=0.85f;
         panel.setTransform(AffineTransform::scale(scale).translated(
-            centre.x - panel.getWidth() * scale * 0.5f,
-            centre.y - panel.getHeight() * scale * 0.5f));
+            (baseWidth-panel.getWidth()*scale)*.5f,(baseHeight-panel.getHeight()*scale)*.5f).followedBy(grow));
+        sign.setTransform(grow);
+        manual.setTransform(grow);
+        size.setTransform(grow);
     }
 
     // The rack and wall artwork occlude these figures without affecting hit testing.
@@ -501,14 +751,12 @@ struct PalladiumEditor final : AudioProcessorEditor
     void paint(Graphics& g) override
     {
         g.fillAll(Colours::black);
+        g.addTransform(AffineTransform::scale((float)getWidth()/baseWidth));
         g.setOpacity(0.48f);
         g.drawImage(shadows,-90,0,251,752,0,0,251,752);
-        g.drawImage(shadows,getWidth()-169,0,251,752,251,0,251,752);
+        g.drawImage(shadows,baseWidth-169,0,251,752,251,0,251,752);
     }
     int getControlParameterIndex(Component& c) override { return panel.getControlParameterIndex(c); }
 };
 AudioProcessorEditor* Rack::createEditor(){return new PalladiumEditor(*this);}
 AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Rack();}
-
-
-
