@@ -1,0 +1,174 @@
+# Palladium for Linux: Palladium.vst3 and the app, for Intel/AMD (x86_64) and ARM (aarch64), each
+# packed in a .tar.gz with a README naming where each goes and the packages it needs (read from
+# the plugin itself, below).
+#
+# Strum Lab's build_linux.yml with Palladium's names and tests.
+
+name: Build Linux
+
+on:
+  push:
+    branches: [ main, installers ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLUGIN_NAME: "Palladium"
+  JUCE_VERSION: "9.0.7"
+
+jobs:
+  build_linux:
+    name: Build Linux ${{ matrix.arch }} VST3 + App
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+
+    # Built natively on each kind of machine. An ARM DAW loads ARM plugins only.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Read the Version
+        run: echo "PLUGIN_VERSION=$(sed -n 's/.*Palladium VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> $GITHUB_ENV
+
+      # JUCE's Linux needs (JUCE/docs/Linux Dependencies.md). libxtst6 presses the controls that
+      # LINK is dropped on, and xvfb gives the tests a screen.
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake pkg-config xvfb libxtst6 \
+            libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev \
+            libegl-dev libglu1-mesa-dev mesa-common-dev libcurl4-openssl-dev ladspa-sdk
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.7
+
+      - name: Clone JUCE
+        run: git clone --depth 1 --branch ${{ env.JUCE_VERSION }} https://github.com/juce-framework/JUCE.git libs/JUCE
+
+      - name: Configure CMake
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DPALLADIUM_TESTS=ON \
+            -DJUCE_DIR="$PWD/libs/JUCE"
+
+      - name: Build
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+        run: cmake --build build --config Release --parallel
+
+      # The engine, the window, saving through the built VST3, and dropping LINK with a real mouse.
+      # One at a time: they share the screen.
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
+
+      - name: Keep the Pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pictures-Linux-${{ matrix.arch }}
+          path: build/*.png
+          retention-days: 7
+
+      # Every library each one needs must be on the machine (one that isn't means a broken build).
+      - name: Verify Builds
+        id: find_plugins
+        run: |
+          VST3_PATH="build/Palladium_artefacts/Release/VST3/${PLUGIN_NAME}.vst3"
+          APP_PATH="build/Palladium_artefacts/Release/Standalone/${PLUGIN_NAME}"
+          VST3_SO="$VST3_PATH/Contents/${{ matrix.arch }}-linux/${PLUGIN_NAME}.so"
+          file "$VST3_SO" "$APP_PATH"
+          for so in "$VST3_SO" "$APP_PATH"; do
+            test -f "$so" || { echo "::error::$so NOT found"; exit 1; }
+            if ldd "$so" | grep "not found"; then echo "::error::$so needs libraries that aren't there"; exit 1; fi
+          done
+          echo "VST3_PATH=$VST3_PATH" >> $GITHUB_OUTPUT
+          echo "VST3_SO=$VST3_SO"     >> $GITHUB_OUTPUT
+          echo "APP_PATH=$APP_PATH"   >> $GITHUB_OUTPUT
+
+      - name: Package
+        env:
+          VST3_PATH: ${{ steps.find_plugins.outputs.VST3_PATH }}
+          VST3_SO: ${{ steps.find_plugins.outputs.VST3_SO }}
+          APP_PATH: ${{ steps.find_plugins.outputs.APP_PATH }}
+        run: |
+          PACKAGE="${PLUGIN_NAME}-Linux-${{ matrix.arch }}-v${PLUGIN_VERSION}"
+          mkdir -p "$PACKAGE/VST3" "$PACKAGE/App"
+          cp -R "$VST3_PATH" "$PACKAGE/VST3/"
+          cp "$APP_PATH" "$PACKAGE/App/"
+
+          # The packages its libraries come from (Ubuntu 24.04's names), for the README. libxtst6
+          # is opened by name while it runs, so it isn't among them.
+          PACKAGES=$(ldd "$VST3_SO" | awk '/=> \// {print $3}' \
+                     | xargs -r -n1 dpkg -S 2>/dev/null | cut -d: -f1 | sort -u | tr '\n' ' ')
+
+          cat > "$PACKAGE/README.txt" << README
+          Palladium ${PLUGIN_VERSION} for Linux (${{ matrix.arch }}) - Fanan
+          ================================================
+
+          Palladium runs your VST3 instruments and effects in four slots, blends them with an XY
+          pad and moves their controls with eight macro knobs.
+
+          Built on Ubuntu 24.04.
+
+          1. Copy each one to its folder:
+
+               VST3/Palladium.vst3  ->  ~/.vst3/
+               App/Palladium        ->  ~/.local/bin/
+
+             (or /usr/lib/vst3 and /usr/local/bin for every user), then restart your DAW.
+
+          2. Install what it runs on, if your DAW doesn't have it already (Ubuntu 24.04 / Debian
+             names):
+
+               sudo apt install ${PACKAGES}libxtst6
+
+          Palladium opens Linux VST3 plugins (.vst3 folders), not Windows ones.
+          Its window size is kept in ~/.config/Fanan/Palladium.
+          README
+
+          tar -czf "${PACKAGE}.tar.gz" "$PACKAGE"
+          ls -lh "${PACKAGE}.tar.gz"
+
+      # As the README says: unpacked, copied to its folder, and then saved and reopened by a host.
+      - name: Try the Package
+        run: |
+          PACKAGE="${PLUGIN_NAME}-Linux-${{ matrix.arch }}-v${PLUGIN_VERSION}"
+          mkdir "$RUNNER_TEMP/open" && tar -xzf "$PACKAGE.tar.gz" -C "$RUNNER_TEMP/open"
+          P="$RUNNER_TEMP/open/$PACKAGE"; cat "$P/README.txt"
+          OUT="$PWD/build/Palladium_artefacts/Release"
+          TEST="$(find "$PWD/build" -type f -name palladium_daw -perm -u+x | head -1)"
+          FIXTURE="$(find "$PWD/build" -type d -name 'Palladium Fixture.vst3' | head -1)"
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.vst3" "$HOME/.local/bin"
+          cp -R "$P/VST3/Palladium.vst3" "$HOME/.vst3/"; cp "$P/App/Palladium" "$HOME/.local/bin/"
+          diff -r "$OUT/VST3/Palladium.vst3" "$HOME/.vst3/Palladium.vst3"
+          cmp "$OUT/Standalone/Palladium" "$HOME/.local/bin/Palladium"; test -x "$HOME/.local/bin/Palladium"
+          xvfb-run -a "$TEST" "$HOME/.vst3/Palladium.vst3" "$FIXTURE"
+          # The app has to start and keep running.
+          code=0; timeout 10 xvfb-run -a "$HOME/.local/bin/Palladium" || code=$?
+          test "$code" = 124 || { echo "::error::The app ended by itself ($code)"; exit 1; }
+
+      - name: Upload Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PLUGIN_NAME }}-Linux-${{ matrix.arch }}-v${{ env.PLUGIN_VERSION }}
+          path: ${{ env.PLUGIN_NAME }}-Linux-${{ matrix.arch }}-v*.tar.gz
+          if-no-files-found: error

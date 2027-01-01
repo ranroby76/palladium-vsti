@@ -171,13 +171,8 @@ static MidiBuffer midi(const MidiMessage& m,int at=0){MidiBuffer b;b.addEvent(m,
 static MemoryBlock save(Rack& r){MemoryBlock d;r.getStateInformation(d);return d;}
 static void open(Rack& r,const MemoryBlock& d){r.setStateInformation(d.getData(),(int)d.getSize());}
 static void link(Rack& r,int slot,Rack::Link l){auto v=r.linksOf(slot);v.push_back(l);r.setLinks(slot,v);}
-// JUCE cannot restart its dispatch loop once it has stopped, so run single steps of it.
-namespace juce::detail { bool dispatchNextMessageOnSystemQueue(bool); }
-static void pump(int ms)
-{
-    for(const auto end=Time::getMillisecondCounter()+(uint32)ms;Time::getMillisecondCounter()<end;)
-        if(!juce::detail::dispatchNextMessageOnSystemQueue(true)) Thread::sleep(1);
-}
+void pumpEvents(int ms);
+static void pump(int ms){pumpEvents(ms);}
 
 static void projects()
 {
@@ -236,11 +231,16 @@ static void missing()
     world["synth"]=synth;
     { Rack z; open(z,kept); check(z.slots[0].plugin && std::abs(param(z,0)-.33f)<1e-6f && z.linksOf(0).size()==1,"saving while it is missing loses nothing"); }
     auto away=AudioProcessor::getXmlFromBinary(kept.getData(),(int)kept.getSize())->toString();
-    world.erase("synth"); world["C:\\new\\synth.vst3"]=synth;
+   #if JUCE_WINDOWS
+    const String moved="C:\\new\\synth.vst3";
+   #else
+    const String moved="/new/synth.vst3";       // the project comes from Windows
+   #endif
+    world.erase("synth"); world[moved]=synth;
     away=away.replace("path=\"synth\"","path=\"C:\\old\\synth.vst3\"");
     auto x=parseXML(away); MemoryBlock m; AudioProcessor::copyXmlToBinary(*x,m);
     { Rack z; open(z,m); check(z.slots[0].plugin!=nullptr,"a plugin in another folder is found by file name"); }
-    world.erase("C:\\new\\synth.vst3"); world["synth"]=synth;
+    world.erase(moved); world["synth"]=synth;
 }
 static void latency()
 {
@@ -359,7 +359,7 @@ static void buses()
 }
 // A crash leaves locks held by the audio thread, so these blocks need a thread of their own.
 static AudioBuffer<float> runApart(Rack& r){AudioBuffer<float> b; std::thread([&]{b=run(r);}).join(); return b;}
-static void caught()
+[[maybe_unused]] static void caught()
 {
     section("Plugins that crash while playing");
     Rack r; r.prepareToPlay(48000,512); r.controls[0]->setValueNotifyingHost(1); r.controls[1]->setValueNotifyingHost(0); for(int i=0;i<4;++i) run(r);
@@ -394,6 +394,11 @@ static void crashes()
     check(!q.slots[0].plugin && q.slots[0].lost && q.slots[4].plugin,"next time only that plugin is skipped: "+q.status);
     check(save(q).getSize()>0 && Rack::lostName(*q.slots[0].lost)=="bomb","its settings are kept");
     world["bomb"].die=false; check(q.load(0,"bomb",q.slots[0].lost.get()) && !CrashGuard::isBlocked("bomb"),"trying again loads it and clears the block");
+    {
+        CrashGuard mine; mine.beginLoading(3,"alive");
+        check(!CrashGuard::isBlocked("alive") && !CrashGuard::folder.findChildFiles(File::findFiles,false,"*.guard").isEmpty(),"the page of a living rack is left alone");
+        mine.endLoading();
+    }
     { Rack a; a.load(0,"tone"); check(!CrashGuard::isBlocked("tone"),"a living rack is not mistaken for a crash"); }
     world["bomb"].die=true;
 }
@@ -416,7 +421,11 @@ int main(int argc,char** argv)
         return 0;
     }
     CrashGuard::folder=File::getSpecialLocation(File::tempDirectory).getChildFile("palladium-test-"+Uuid().toString());
-    projects(); missing(); latency(); audio(); control(); host(); threads(); buses(); caught(); windowSize(); crashes();
+    projects(); missing(); latency(); audio(); control(); host(); threads(); buses();
+   #ifdef _MSC_VER
+    caught();       // elsewhere a crash ends the DAW, and the next start skips the plugin
+   #endif
+    windowSize(); crashes();
     check(CrashGuard::folder.findChildFiles(File::findFiles,false,"*.guard").isEmpty(),"no guard files are left behind");
     CrashGuard::folder.deleteRecursively();
     printf("%d failed\n",failures);

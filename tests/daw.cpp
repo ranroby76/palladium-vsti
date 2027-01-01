@@ -3,9 +3,6 @@
 #include "../src/Palladium.cpp"
 #include <pluginterfaces/vst/ivstcomponent.h>
 #include <pluginterfaces/vst/ivstunits.h>
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 static int failures=0;
 static void check(bool ok,const String& what){printf("  %s  %s\n",ok?"ok  ":"FAIL",what.toRawUTF8());failures+=!ok;}
 // JUCE's host keeps a VST3's own state in base 64 inside some XML.
@@ -45,20 +42,11 @@ static String slots(const XmlElement& x)
     return s;
 }
 // Inside the rack a plugin may store the same settings in different bytes, so compare its parameters.
-// Runs the message loop, which some plugins need to finish restoring.
-static void wait(int ms)
-{
-    const auto start=Time::getMillisecondCounter();
-    while(Time::getMillisecondCounter()-start<(uint32)ms)
-    {
-        MSG m; while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
-        Thread::sleep(5);
-    }
-}
+void pumpEvents(int ms);     // some plugins need the message loop to finish restoring
 static std::vector<float> settings(const XmlElement& x,int slot)
 {
     MemoryBlock d; AudioProcessor::copyXmlToBinary(x,d);
-    Rack r; r.setStateInformation(d.getData(),(int)d.getSize()); wait(1000); std::vector<float> v;
+    Rack r; r.setStateInformation(d.getData(),(int)d.getSize()); pumpEvents(1000); std::vector<float> v;
     if(auto p=r.slots[slot].plugin) for(auto* a:p->getParameters()) v.push_back(a->getValue());
     return v;
 }
@@ -94,7 +82,7 @@ int main(int argc,char** argv)
         check(preset=="Default","the DAW sees one preset, '"+preset+"'");
         bool visible=false; for(auto* a:daw->getParameters()) visible=visible || a->getName(40)=="Program";
         check(!visible,"and no extra control for it");
-        const auto d=wrap(project); daw->setStateInformation(d.getData(),(int)d.getSize()); play(*daw,false); wait(1500);
+        const auto d=wrap(project); daw->setStateInformation(d.getData(),(int)d.getSize()); play(*daw,false); pumpEvents(1500);
         daw->setCurrentProgram(0); play(*daw,false);
         daw->getStateInformation(file); saved=unwrap(file);
         check(saved && slots(*saved)==slots(*made),"the plugin and its links are saved: "+(saved?slots(*saved):String("nothing")));
@@ -106,7 +94,7 @@ int main(int argc,char** argv)
         // A DAW may save right after loading, when copying a channel for instance.
         auto early=ownState(*daw); const auto* was=saved->getChildByName("slot"); const auto* is=early?early->getChildByName("slot"):nullptr;
         check(was && is && was->getStringAttribute("state").isNotEmpty() && was->getStringAttribute("state")==is->getStringAttribute("state"),"saving right after reopening loses nothing");
-        wait(1500);
+        pumpEvents(1500);
         const float peak=play(*daw,true); again=ownState(*daw);
         check(again && slots(*again)==slots(*saved),"the reopened project has the same plugins and links");
         bool same=again!=nullptr;

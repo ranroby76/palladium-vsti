@@ -228,14 +228,31 @@ struct Panel final : Component, Timer
     }
     void browse(int i,std::shared_ptr<XmlElement> saved={})
     {
-        chooser=std::make_unique<FileChooser>("Select VST3",File("C:\\Program Files\\Common Files\\VST3"),"*.vst3");
-        chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles|
-            FileBrowserComponent::canSelectDirectories,[this,i,saved](const FileChooser& f){
-                auto file=f.getResult();
-                if(!file.hasFileExtension("vst3")) return;
+        auto* format=r.formats.getFormat(0);
+        const auto places=format->getDefaultLocationsToSearch();
+        auto start=File::getSpecialLocation(File::globalApplicationsDirectory);
+        for(int n=places.getNumPaths();--n>=0;)     // the folder for all users comes last
+            if(places[n].getNumberOfChildFiles(File::findFilesAndDirectories,"*.vst3")>0){start=places[n];break;}
+       #if JUCE_LINUX
+        constexpr int kind=FileBrowserComponent::canSelectDirectories;  // a VST3 is a folder here
+       #else
+        constexpr int kind=FileBrowserComponent::canSelectFiles|FileBrowserComponent::canSelectDirectories;
+       #endif
+        chooser=std::make_unique<FileChooser>("Select VST3",start,"*.vst3");
+        chooser->launchAsync(FileBrowserComponent::openMode|kind,[this,i,saved](const FileChooser& f){
+                if(f.getResult()==File()) return;
+                const auto file=bundleOf(f.getResult());
+                if(file==File()){r.status="Choose a plugin whose name ends with .vst3";return;}
                 if(saved) r.load(i,file.getFullPathName(),saved.get());
                 else choosePlugin(i,file.getFullPathName());
             });
+    }
+    // The plugin that was chosen, also when the user picked something inside its bundle.
+    static File bundleOf(File f)
+    {
+        File found;
+        for(;f!=f.getParentDirectory();f=f.getParentDirectory()) if(f.hasFileExtension("vst3")) found=f;
+        return found;
     }
     // Some files, such as plugin shells, hold several plugins.
     void choosePlugin(int i,const String& file)

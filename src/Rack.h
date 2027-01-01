@@ -759,11 +759,12 @@ private:
     // Projects store full paths. Look for the same file in the usual folders if it has moved.
     String findMoved(const String& file)
     {
-        const auto wanted=File::createFileWithoutCheckingPath(file);
-        if(wanted.exists()) return file;
+        if(File::isAbsolutePath(file) && File(file).exists()) return file;
+        // The project may come from another system, with the other kind of slash.
+        const auto wanted=file.replaceCharacter('\\','/').fromLastOccurrenceOf("/",false,false);
         auto* format=formats.getFormat(0);
         for(auto& f:format->searchPathsForPlugins(format->getDefaultLocationsToSearch(),true))
-            if(File::createFileWithoutCheckingPath(f).getFileName().equalsIgnoreCase(wanted.getFileName())) return f;
+            if(File::createFileWithoutCheckingPath(f).getFileName().equalsIgnoreCase(wanted)) return f;
         return file;
     }
     void writeLinks(int i,XmlElement& e)

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What goes where:
+       Common Files\VST3\Palladium.vst3       the plugin
+       Program Files\Fanan\Palladium          the app, with an entry in the Start menu
+     The window size and the list of crashed plugins are in AppData\Roaming\Fanan\Palladium and
+     are never touched, by install or uninstall. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Palladium" Manufacturer="Fanan" Version="$(var.Version)"
+           UpgradeCode="6F0C0A57-3B1E-4D0B-9C0B-7E5A1D5B8C42" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Palladium is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="CommonFiles64Folder">
+      <Directory Id="VST3Folder" Name="VST3">
+        <Directory Id="PalladiumVst3" Name="Palladium.vst3" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="FananPrograms" Name="Fanan">
+        <Directory Id="PalladiumApp" Name="Palladium" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="Vst3Files" Directory="PalladiumVst3">
+      <Files Include="$(var.BuildDir)\VST3\Palladium.vst3\**" />
+    </ComponentGroup>
+    <ComponentGroup Id="AppFiles" Directory="PalladiumApp">
+      <Component>
+        <File Id="AppExe" Source="$(var.BuildDir)\Standalone\Palladium.exe" KeyPath="yes">
+          <Shortcut Id="AppShortcut" Name="Palladium" Directory="ProgramMenuFolder" WorkingDirectory="PalladiumApp" Advertise="yes" />
+        </File>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Vst3" Title="VST3 plugin" Description="Palladium.vst3, in Common Files\VST3, where DAWs look for it." AllowAdvertise="no">
+      <ComponentGroupRef Id="Vst3Files" />
+    </Feature>
+    <Feature Id="App" Title="App" Description="Palladium without a DAW, with an entry in the Start menu." AllowAdvertise="no">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)License.rtf" />
+    <UI>
+      <ui:WixUI Id="WixUI_FeatureTree" />
+    </UI>
+  </Package>
+</Wix>

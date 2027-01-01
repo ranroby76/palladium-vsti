@@ -1,0 +1,20 @@
+<!-- Palladium's installer for Windows, an MSI. Build the plugin first (Release), then from the
+     folder above, online the first time (NuGet brings the WiX toolset):
+       dotnet build wix\Palladium.wixproj -c Release -p:Platform=x64
+     The result is wix\bin\x64\Release\Palladium-Setup-x64.msi.
+     The version is read from CMakeLists.txt. -->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <OutputName>Palladium-Setup-$(Platform)</OutputName>
+    <Root>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..'))</Root>
+    <PluginBuild Condition="'$(Platform)' == 'ARM64'">build-arm64</PluginBuild>
+    <PluginBuild Condition="'$(Platform)' != 'ARM64'">build</PluginBuild>
+    <PluginCMake>$([System.IO.File]::ReadAllText('$(Root)\CMakeLists.txt'))</PluginCMake>
+    <PluginVersion>$([System.Text.RegularExpressions.Regex]::Match($(PluginCMake), 'Palladium VERSION ([0-9.]+)').Groups[1].Value)</PluginVersion>
+    <DefineConstants>Version=$(PluginVersion);BuildDir=$(Root)\$(PluginBuild)\Palladium_artefacts\Release</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

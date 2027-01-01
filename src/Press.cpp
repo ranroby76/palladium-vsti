@@ -3,7 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-// Positions here are physical screen pixels, as Windows reports them for the cursor.
+// The Mac has its own version in Press.mm. Positions here are physical screen pixels, as Windows reports them for the cursor.
 bool palladiumCursor(int& x,int& y)
 {
     POINT p{};
@@ -43,8 +43,77 @@ void palladiumMouse(int x,int y,int button)
     SendInput(1,&in,sizeof(in));
 }
 #else
-bool palladiumCursor(int&,int&) {return false;}
-bool palladiumIsOnTop(void*,int,int) {return false;}
-bool palladiumFloatAbove(void*,void*) {return true;}
-void palladiumMouse(int,int,int) {}
+#include <X11/Xlib.h>
+#include <dlfcn.h>
+#include <cstdint>
+#include <type_traits>
+
+// Loaded by name, as JUCE does, so that Palladium also starts where a library is missing. Without
+// them nothing is pressed, and the user is asked to move the control by hand.
+struct X11
+{
+    Display* display=nullptr;
+    decltype(&XQueryPointer) queryPointer=nullptr;
+    decltype(&XTranslateCoordinates) translate=nullptr;
+    decltype(&XGetPointerMapping) buttons=nullptr;
+    decltype(&XFlush) flush=nullptr;
+    int (*move)(Display*,int,int,int,unsigned long)=nullptr;
+    int (*press)(Display*,unsigned int,int,unsigned long)=nullptr;
+    Window root=0;
+
+    static const X11* get()
+    {
+        static const X11 x;     // kept until the process ends
+        return x.display?&x:nullptr;
+    }
+private:
+    X11()
+    {
+        void* lib=dlopen("libX11.so.6",RTLD_LAZY);
+        void* test=dlopen("libXtst.so.6",RTLD_LAZY);
+        if(!lib || !test) return;
+        decltype(&XOpenDisplay) open=nullptr;
+        decltype(&XDefaultRootWindow) rootOf=nullptr;
+        auto find=[](void* from,auto& f,const char* name){f=reinterpret_cast<std::remove_reference_t<decltype(f)>>(dlsym(from,name));return f!=nullptr;};
+        if(find(lib,open,"XOpenDisplay") && find(lib,rootOf,"XDefaultRootWindow") && find(lib,queryPointer,"XQueryPointer")
+            && find(lib,translate,"XTranslateCoordinates") && find(lib,buttons,"XGetPointerMapping") && find(lib,flush,"XFlush")
+            && find(test,move,"XTestFakeMotionEvent") && find(test,press,"XTestFakeButtonEvent"))
+            display=open(nullptr);
+        if(display) root=rootOf(display);
+    }
+};
+bool palladiumCursor(int& x,int& y)
+{
+    const auto* x11=X11::get();
+    Window a,b; int c,d; unsigned int mask;
+    return x11 && x11->queryPointer(x11->display,x11->root,&a,&b,&x,&y,&c,&d,&mask);
+}
+bool palladiumIsOnTop(void* window,int x,int y)
+{
+    const auto* x11=X11::get();
+    if(!x11 || !window) return false;
+    // The window manager may have put a frame around it, and the plugin sits inside it.
+    for(Window at=x11->root,next=0;;at=next)
+    {
+        int a,b;
+        if(!x11->translate(x11->display,x11->root,at,x,y,&a,&b,&next) || !next) return false;
+        if(next==static_cast<Window>(reinterpret_cast<std::uintptr_t>(window))) return true;
+    }
+}
+bool palladiumFloatAbove(void*,void*) {return true;}    // JUCE tells the window manager
+void palladiumMouse(int x,int y,int button)
+{
+    const auto* x11=X11::get();
+    if(!x11) return;
+    x11->move(x11->display,-1,x,y,0);
+    if(button!=0)
+    {
+        unsigned char map[32]{};
+        unsigned int main=1;
+        const int n=x11->buttons(x11->display,map,32);
+        for(int i=0;i<n && i<32;++i) if(map[i]==1) main=(unsigned int)i+1;
+        x11->press(x11->display,main,button>0,0);
+    }
+    x11->flush(x11->display);
+}
 #endif
