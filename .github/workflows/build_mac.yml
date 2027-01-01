@@ -160,7 +160,8 @@ jobs:
 
       - name: Say That It Will Not Be Notarized
         if: ${{ env.SIGNING_ENABLED == '' }}
-        run: echo "::warning::NOT notarized: this repository has no MACOS_CERTIFICATE secret, so the DMG is for testing only"
+        run: |
+          echo "::warning::NOT notarized: this repository has no MACOS_CERTIFICATE secret, so the DMG is for testing only"
 
       # Without the secrets: each bundle signed ad hoc, so it loads on the Mac it's copied to once
       # the user allows it.
