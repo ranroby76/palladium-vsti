@@ -328,7 +328,8 @@ static void threads()
         Rack r; r.load(0,"needy"); r.load(4,"needy"); std::unique_ptr<AudioProcessorEditor> e(r.createEditor());
         std::atomic<int> done{0}; std::atomic<bool> stop{false};
         std::thread h([&]{for(int i=0;i<150 && !stop;++i){r.prepareToPlay(48000,i%2?256:512);if(i%10==0)r.releaseResources();++done;}});
-        std::thread a([&]{while(!stop)run(r,300);});
+        // A pause between blocks, as in a DAW. Without one this thread can keep the lock for itself on the Mac.
+        std::thread a([&]{while(!stop){run(r,300);Thread::sleep(1);}});
         auto until=Time::getMillisecondCounter()+15000; int loads=0; while(done<150 && Time::getMillisecondCounter()<until){pump(20);r.load(1,"fx");r.replace(1,{});++loads;}
         const int got=done; stop=true; for(int i=0;i<100 && got<150;++i)pump(20); 
         if(got<150){check(false,"host thread prepares while the editor runs: stuck after "+String(got));std::fflush(stdout);std::_Exit(99);}

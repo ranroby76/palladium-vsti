@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash     # stops at the first failure, also in front of a pipe
+
 env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
@@ -60,8 +64,6 @@ jobs:
         run: git clone --depth 1 --branch ${{ env.JUCE_VERSION }} https://github.com/juce-framework/JUCE.git libs/JUCE
 
       - name: Configure CMake
-        env:
-          SCCACHE_GHA_ENABLED: "true"
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -71,14 +73,19 @@ jobs:
             -DJUCE_DIR="$PWD/libs/JUCE"
 
       - name: Build
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 2>&1 | tee build.log
 
       # The engine, the window, saving through the built VST3, and dropping LINK with a real mouse.
       # One at a time: they share the screen.
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+
+      # Shows what went wrong on the summary page of the run.
+      - name: Explain
+        if: failure()
+        run: |
+          cat build.log test.log 2>/dev/null | grep -E "error:|undefined reference|FAIL |\*\*\*|FAILED|stuck" \
+            | grep -v "tests failed" | sort -u | head -9 | sed "s/^/::error::/" || true
 
       - name: Keep the Pictures
         if: always()

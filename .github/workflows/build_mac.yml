@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash     # stops at the first failure, also in front of a pipe
+
 env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
@@ -87,12 +91,19 @@ jobs:
             -DJUCE_DIR="${{ github.workspace }}/libs/JUCE"
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 2>&1 | tee build.log
 
       # The engine, the window, saving through the built VST3, and dropping LINK on a control.
       # One at a time: they share the screen.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+
+      # Shows what went wrong on the summary page of the run.
+      - name: Explain
+        if: failure()
+        run: |
+          cat build.log test.log 2>/dev/null | grep -E "error:|Undefined symbols|FAIL |\*\*\*|FAILED|stuck" \
+            | grep -v "tests failed" | sort -u | head -9 | sed "s/^/::error::/" || true
 
       - name: Keep the Pictures
         if: always()
