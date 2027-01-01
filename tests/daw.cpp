@@ -47,6 +47,7 @@ static std::vector<float> settings(const XmlElement& x,int slot)
 {
     MemoryBlock d; AudioProcessor::copyXmlToBinary(x,d);
     Rack r; r.setStateInformation(d.getData(),(int)d.getSize()); pumpEvents(1000); std::vector<float> v;
+    printf("    opened again: %s\n",r.status.toRawUTF8());
     if(auto p=r.slots[slot].plugin) for(auto* a:p->getParameters()) v.push_back(a->getValue());
     return v;
 }

@@ -25,6 +25,11 @@ env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
 
+# A newer push replaces a run that has not finished.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build_mac:
     name: Build macOS VST3 + AU + App (universal)
@@ -153,6 +158,10 @@ jobs:
 
           exit $FAIL
 
+      - name: Say That It Will Not Be Notarized
+        if: ${{ env.SIGNING_ENABLED == '' }}
+        run: echo "::warning::NOT notarized: this repository has no MACOS_CERTIFICATE secret, so the DMG is for testing only"
+
       # Without the secrets: each bundle signed ad hoc, so it loads on the Mac it's copied to once
       # the user allows it.
       - name: Sign Ad Hoc
@@ -215,6 +224,22 @@ jobs:
           AU_PATH: ${{ steps.find_plugins.outputs.AU_PATH }}
           APP_PATH: ${{ steps.find_plugins.outputs.APP_PATH }}
         run: |
+          # notarytool also reports success when Apple says no, so its answer is read here.
+          cat > notarize.sh << 'EOF'
+          notarize() {
+            local answer id status
+            answer=$(xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait --output-format json) \
+              || { echo "$answer"; echo "::error::$1 could not be sent to Apple"; return 1; }
+            id=$(plutil -extract id raw -o - - <<< "$answer")
+            status=$(plutil -extract status raw -o - - <<< "$answer")
+            echo "$1: $status ($id)"
+            [ "$status" = Accepted ] && return 0
+            xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" | tee notary.log
+            echo "::error::Apple did not accept $1: $(grep '"message"' notary.log | sort -u | head -3 | tr '\n' ' ')"
+            return 1
+          }
+          EOF
+
           # Unquoted: the paths are written in as they are now.
           cat > notarize_all.sh << EOF
           #!/bin/bash
@@ -230,6 +255,8 @@ jobs:
 
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
           security list-keychains -d user -s build.keychain
+
+          source ./notarize.sh
 
           IDENTITY=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application" | head -1 | grep -o '"[^"]*"' | sed 's/"//g')
 
@@ -257,11 +284,7 @@ jobs:
             rm -f "$ZIP_NAME"
             /usr/bin/ditto -c -k --keepParent "$BUNDLE" "$ZIP_NAME"
 
-            xcrun notarytool submit "$ZIP_NAME" \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_PASSWORD" \
-              --team-id "$TEAM_ID" \
-              --wait
+            notarize "$ZIP_NAME"
 
             # The bundle itself is stapled: it stays notarized once it's dragged out of the DMG.
             xcrun stapler staple "$BUNDLE"
@@ -365,11 +388,9 @@ jobs:
           IDENTITY=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application" | head -1 | grep -o '"[^"]*"' | sed 's/"//g')
           codesign --force --timestamp --sign "$IDENTITY" "$DMG"
 
-          xcrun notarytool submit "$DMG" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_PASSWORD" \
-            --team-id "$TEAM_ID" \
-            --wait
+          source ./notarize.sh
+          notarize "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 
           # Apple's ticket server drops the connection now and then: tried up to 8 times. The
           # bundles inside carry their own stapled tickets, so a DMG left unstapled is a warning.

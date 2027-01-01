@@ -24,6 +24,11 @@ env:
   PLUGIN_NAME: "Palladium"
   JUCE_VERSION: "9.0.7"
 
+# A newer push replaces a run that has not finished.
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build_linux:
     name: Build Linux ${{ matrix.arch }} VST3 + App
@@ -85,7 +90,16 @@ jobs:
         if: failure()
         run: |
           cat build.log test.log 2>/dev/null | grep -E "error:|undefined reference|FAIL |\*\*\*|FAILED|stuck" \
-            | grep -v "tests failed" | sort -u | head -9 | sed "s/^/::error::/" || true
+            | grep -v "tests failed" | sort -u | head -7 | sed "s/^/::error::/" || true
+          # The saving test again under a debugger: what it says and where it stops.
+          if grep -q "daw.*\*\*\*" test.log; then
+            sudo apt-get install -y gdb >/dev/null
+            TEST="$(find "$PWD/build" -type f -name palladium_daw -perm -u+x | head -1)"
+            xvfb-run -a gdb -q -batch -ex "handle SIGPIPE nostop" -ex run -ex "bt 30" -ex "info sharedlibrary Palladium" --args "$TEST" \
+              "$PWD/build/Palladium_artefacts/Release/VST3/Palladium.vst3" "$(find "$PWD/build" -type d -name 'Palladium Fixture.vst3' | head -1)" \
+              > gdb.log 2>&1 || true
+            echo "::error::$(grep -vE "^\[(New|Thread)" gdb.log | tail -n 60 | cut -c1-400 | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
+          fi
 
       - name: Keep the Pictures
         if: always()
